@@ -25,6 +25,27 @@ def test_comparison_does_not_hide_numbers_status_or_schema_changes(before, after
     assert list(differences(before, after))
 
 
+def test_equal_histories_skip_path_construction_but_keep_typed_changes_in_order():
+    sample = {"step": 1, "success": True, "covariance": [[1.0, 0.0], [0.0, 1.0]]}
+    reordered = dict(reversed(list(sample.items())))
+    left = {"result": {"history": [sample, sample], "elapsed_s": 1.0}}
+    right = {"result": {"history": [reordered, reordered], "elapsed_s": 2.0}}
+    assert not list(differences(left, right))
+    right["result"]["history"][1] = {
+        "step": 1.0, "success": 1, "covariance": [[1, 0.0], [0.0, 1.0]]
+    }
+    assert list(differences(left, right)) == [
+        ("result", "history", 1, "covariance", 0, 0),
+        ("result", "history", 1, "step"),
+        ("result", "history", 1, "success"),
+    ]
+
+
+def test_strict_reader_names_first_repeated_key_in_nested_object():
+    with pytest.raises(ValueError, match="Duplicate JSON key: b"):
+        compare_benchmarks.loads_strict('{"result":{"a":0,"b":0,"b":1,"a":1}}')
+
+
 def _batch(directory, source):
     (directory / "runs").mkdir(parents=True)
     manifest = {
@@ -43,6 +64,22 @@ def _batch(directory, source):
     (directory / "manifest.json").write_text(json.dumps(manifest))
     (directory / "runs/left.json").write_text(json.dumps(row))
     return row
+
+
+@pytest.mark.parametrize("key", ["plan", "seeds", "environment"])
+def test_manifest_comparison_keeps_numeric_types_distinct(tmp_path, key):
+    before, after = tmp_path / "before", tmp_path / "after"
+    for root, value in [(before, 7), (after, 7.0)]:
+        _batch(root, root.name)
+        path = root / "manifest.json"
+        manifest = json.loads(path.read_text())
+        if key == "seeds":
+            manifest[key] = [value]
+        else:
+            manifest[key]["nested"] = [{"value": value}]
+        path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=f"Comparison {key} differs"):
+        compare_batches(before, after)
 
 
 def test_only_source_hash_and_known_timing_fields_can_differ(tmp_path):

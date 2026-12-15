@@ -18,6 +18,7 @@ IGNORED_PATHS = {
     ("result", "elapsed_s"),
     ("result", "render_seconds"),
 }
+_CHECK_DEPTH = max(map(len, IGNORED_PATHS))
 
 
 def _reject_constant(value):
@@ -32,11 +33,13 @@ def _finite_float(value):
 
 
 def _unique_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Duplicate JSON key: {key}")
-        result[key] = value
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        seen = set()
+        for key, _ in pairs:
+            if key in seen:
+                raise ValueError(f"Duplicate JSON key: {key}")
+            seen.add(key)
     return result
 
 
@@ -105,9 +108,35 @@ def load_batch(directory):
     return manifest, dict(_ordered_records(directory, manifest))
 
 
+def _same_json(before, after):
+    """Compare decoded JSON without building paths. True, 1 and 1.0 are distinct."""
+    kind = type(before)
+    if kind is not type(after):
+        return False
+    if kind is dict:
+        if len(before) != len(after):
+            return False
+        for key, value in before.items():
+            if key not in after or not _same_json(value, after[key]):
+                return False
+        return True
+    if kind is list:
+        if len(before) != len(after):
+            return False
+        for left, right in zip(before, after, strict=True):
+            if not _same_json(left, right):
+                return False
+        return True
+    return before == after
+
+
 def differences(before, after, path=()):
     """Yield changed paths; do not round away numerical or status changes."""
     if path in IGNORED_PATHS:
+        return
+    # Past the exclusions, most histories and covariance matrices are
+    # identical. Only traverse a changed subtree again to report its paths.
+    if len(path) == _CHECK_DEPTH and _same_json(before, after):
         return
     if type(before) is not type(after):
         yield path
@@ -131,7 +160,7 @@ def compare_batches(baseline, candidate):
     before_manifest = _read_json(baseline / "manifest.json")
     after_manifest = _read_json(candidate / "manifest.json")
     for key in ("plan", "seeds", "environment"):
-        if before_manifest[key] != after_manifest[key]:
+        if not _same_json(before_manifest[key], after_manifest[key]):
             raise ValueError(f"Comparison {key} differs")
     before_rows = _ordered_records(baseline, before_manifest)
     after_rows = _ordered_records(candidate, after_manifest)
