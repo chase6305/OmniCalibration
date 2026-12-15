@@ -5,6 +5,7 @@ import json
 import math
 import sys
 import weakref
+from pathlib import Path
 
 import pytest
 
@@ -145,6 +146,72 @@ def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monke
     benchmark.main()
     assert json.loads((joined / "summary.json").read_text()) == summary
 
+    batch(joined, "--resume", "--case", "two")
+    subset = json.loads((joined / "summary.json").read_text())
+    assert subset["groups"] == {"two": summary["groups"]["two"]}
+    assert len(fits) == 4
+
+
+def test_resume_reads_each_checkpoint_once_and_keeps_plan_order(monkeypatch, tmp_path):
+    urdf = tmp_path / "model.urdf"
+    urdf.write_text("<robot/>")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"asset_root": str(tmp_path), "urdf": urdf.name}))
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps({"seeds": [3, 1, 2], "cases": [{"id": "arm", "config": str(config)}]})
+    )
+    output = tmp_path / "batch"
+    runs = output / "runs"
+    fits = []
+
+    def fit(path, *, seed, **kwargs):
+        fits.append(seed)
+        return {
+            "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
+            "joint_names": ["j"],
+            "diagnostics": {"parameters": 1, "rank": 1, "sigma": [1]},
+            "success": True,
+            "icp_converged": True,
+            "max_joint_error_deg": seed / 100,
+            "joint_error_deg": [seed / 100],
+            "proposal": {"parameters": [{"decision": "propose"}]},
+        }
+
+    args = ["benchmark", "--plan", str(plan), "--output", str(output)]
+    monkeypatch.setattr(benchmark, "run_asset_demo", fit)
+    monkeypatch.setattr(sys, "argv", args)
+    benchmark.main()
+    next(runs.glob("*__seed_1__*.json")).unlink()
+    cached = sorted(runs.glob("*.json"))
+    reads, summaries = [], []
+    glob, read, write = Path.glob, Path.read_text, benchmark.write_json
+
+    def read_once(path, *args, **kwargs):
+        if path.parent == runs:
+            reads.append(path)
+        return read(path, *args, **kwargs)
+
+    def capture(path, data):
+        if path.name == "summary.json":
+            summaries.append(data["groups"]["arm"])
+        write(path, data)
+
+    def verify_out_of_order(path, pattern):
+        # Verify 2 before 3. The intermediate report must include 3 and 1 only.
+        return iter(cached) if path == runs else glob(path, pattern)
+
+    monkeypatch.setattr(Path, "glob", verify_out_of_order)
+    monkeypatch.setattr(Path, "read_text", read_once)
+    monkeypatch.setattr(benchmark, "write_json", capture)
+    monkeypatch.setattr(sys, "argv", [*args, "--resume"])
+    benchmark.main()
+    assert reads == cached
+    assert fits == [3, 1, 2, 1]
+    assert [s["runs"] for s in summaries] == [2, 3]
+    assert summaries[0]["max_joint_error_deg"]["mean"] == pytest.approx(0.02)
+    assert summaries[1]["max_joint_error_deg"]["median"] == pytest.approx(0.02)
+
 
 def test_streaming_statistics_preserve_sparse_metrics_counts_and_order():
     fit = {
@@ -214,9 +281,24 @@ def test_summary_releases_raw_records_before_the_next_case():
     payload = Payload()
     reference = weakref.ref(payload)
     summary.add({"case": "a", "error": {"traceback": payload}})
+    sample = benchmark._CaseSummary.sample(
+        {
+            "result": {
+                "history": [payload],
+                "diagnostics": {"parameters": 1, "rank": 0, "covariance": payload},
+                "joint_names": ["j"],
+                "success": True,
+                "icp_converged": False,
+                "max_joint_error_deg": 0.25,
+                "proposal": {"parameters": [{"decision": "skip"}]},
+            }
+        }
+    )
     del payload
     gc.collect()
     assert reference() is None
+    summary.add_sample("a", sample)
+    assert summary.groups()["a"]["max_joint_error_deg"]["max"] == 0.25
 
 
 @pytest.mark.parametrize("different", ["environment", "backend", "binary"])

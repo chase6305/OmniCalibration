@@ -10,7 +10,7 @@ import shutil
 import time
 import traceback
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 # Avoid oversubscribing the shared workstation; set before importing NumPy.
@@ -41,9 +41,13 @@ def _case_settings(plan, case):
 
 def verify_resume_inputs(
     directory, previous, plan, seeds, fingerprint, environment, root, asset_root_override=None,
-    *, backend=None,
+    *, backend=None, retain=None,
 ):
-    """Validate inputs and index reusable checkpoints before changing any metadata."""
+    """Validate inputs before changing metadata and index each verified run.
+
+    By default keep paths for callers inspecting the batch. During a resume,
+    retain(row) extracts the data needed for reporting while the row is open.
+    """
     for name, old, new in (
         ("source", previous["source_sha256"], fingerprint),
         ("plan", previous["plan"], plan),
@@ -88,14 +92,26 @@ def verify_resume_inputs(
             or ("result" not in row and "error" not in row)
         ):
             raise ValueError(f"Checkpoint {key} differs from the frozen plan")
-        checkpoints[key] = path
         for mesh in row.get("result", {}).get("mesh_sources", []):
             mesh_key = mesh["path"], mesh["sha256"]
             if mesh_key not in checked:
                 if file_sha256(mesh["path"]) != mesh["sha256"]:
                     raise ValueError("Resume mesh differs; use a new output directory")
                 checked.add(mesh_key)
+        checkpoints[key] = path if retain is None else retain(row)
     return checkpoints
+
+
+@dataclass(slots=True)
+class _Sample:
+    """One successful or rejected fit, without its meshes, history or covariance."""
+
+    success: bool
+    converged: bool
+    full_rank: bool
+    accepted: bool
+    standardized: list
+    metrics: dict
 
 
 class _CaseSummary:
@@ -129,32 +145,44 @@ class _CaseSummary:
         self.metrics = {name: [] for name in self._METRICS}
         self._cached = None
 
-    def add(self, record):
-        self._cached = None
-        counts = self.counts
-        counts["runs"] += 1
+    @classmethod
+    def sample(cls, record):
         if "error" in record:
-            return
+            return None
         row = record["result"]
         diag = row["diagnostics"]
         n = len(row["joint_names"])
         full_rank = diag["rank"] == diag["parameters"]
-        counts["completed"] += 1
-        counts["solver_successes"] += row["success"]
-        counts["converged"] += row["icp_converged"]
-        counts["full_rank"] += full_rank
-        counts["accepted"] += all(
-            p["decision"] == "propose" for p in row["proposal"]["parameters"][:n]
-        )
-        counts["within_0p1deg_reference"] += row["max_joint_error_deg"] <= 0.1
+        standardized = []
         if full_rank:
             sigma_deg = np.rad2deg(np.asarray(diag["sigma"][:n], dtype=float))
             errors = np.asarray(row["joint_error_deg"])
             finite = np.isfinite(sigma_deg) & (sigma_deg > 0)
-            self.standardized.extend((errors[finite] / sigma_deg[finite]).tolist())
-        for metric, samples in self.metrics.items():
-            if metric in row:
-                samples.append(row[metric])
+            standardized = (errors[finite] / sigma_deg[finite]).tolist()
+        return _Sample(
+            success=row["success"],
+            converged=row["icp_converged"],
+            full_rank=full_rank,
+            accepted=all(p["decision"] == "propose" for p in row["proposal"]["parameters"][:n]),
+            standardized=standardized,
+            metrics={key: row[key] for key in cls._METRICS if key in row},
+        )
+
+    def add(self, sample):
+        self._cached = None
+        counts = self.counts
+        counts["runs"] += 1
+        if sample is None:
+            return
+        counts["completed"] += 1
+        counts["solver_successes"] += sample.success
+        counts["converged"] += sample.converged
+        counts["full_rank"] += sample.full_rank
+        counts["accepted"] += sample.accepted
+        counts["within_0p1deg_reference"] += sample.metrics["max_joint_error_deg"] <= 0.1
+        self.standardized.extend(sample.standardized)
+        for key, value in sample.metrics.items():
+            self.metrics[key].append(value)
 
     def snapshot(self):
         if self._cached is not None:
@@ -187,9 +215,12 @@ class BatchSummary:
         self.failed = False
 
     def add(self, record):
-        self._groups[record["case"]].add(record)
+        self.add_sample(record["case"], _CaseSummary.sample(record))
+
+    def add_sample(self, case, sample):
+        self._groups[case].add(sample)
         self.total += 1
-        self.failed |= "error" in record
+        self.failed |= sample is None
 
     def groups(self):
         """Build a JSON-ready mapping, sharing entries for unchanged cases."""
@@ -262,6 +293,12 @@ def main():
         if not args.resume:
             raise SystemExit("Batch already exists; use --resume or a new output directory")
         previous = json.loads(existing_manifest.read_text())
+
+        def retain(row):
+            if args.case is None or row["case"] in args.case:
+                return _CaseSummary.sample(row)
+            return None
+
         try:
             checkpoints = verify_resume_inputs(
                 args.output,
@@ -272,7 +309,7 @@ def main():
                 manifest["environment"],
                 root,
                 args.asset_root,
-                backend=manifest["triangle_backend"],
+                backend=manifest["triangle_backend"], retain=retain,
             )
         except (ValueError, FileNotFoundError) as error:
             raise SystemExit(str(error)) from None
@@ -327,10 +364,14 @@ def main():
     cases = [c for c in plan["cases"] if args.case is None or c["id"] in args.case]
     total = len(cases) * len(seeds)
     for index, (case, seed) in enumerate((c, s) for c in cases for s in seeds):
-        checkpoint = checkpoints.get((case["id"], seed))
-        if checkpoint is not None:
-            record = json.loads(checkpoint.read_text())
+        # Replay the validated samples in plan order, including failed runs
+        # (None), so intermediate statistics and floating-point sums agree.
+        identity = case["id"], seed
+        if identity in checkpoints:
+            summary.add_sample(case["id"], checkpoints[identity])
             print(f"[{index + 1}/{total}] cached {case['id']} seed={seed}", flush=True)
+            if index + 1 < total:
+                continue
         else:
             settings = _case_settings(plan, case)
             key = hashlib.sha256(
@@ -384,11 +425,7 @@ def main():
                 }
                 print(f"  ERROR: {type(error).__name__}: {error}", flush=True)
             write_json(path, record)
-        summary.add(record)
-        if checkpoint is not None and index + 1 < total:
-            # A cached run has no new checkpoint to publish. Summarize on
-            # the next new run or once at the end of a fully cached batch.
-            continue
+            summary.add(record)
         write_json(
             args.output / "summary.json",
             {
