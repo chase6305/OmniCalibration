@@ -163,6 +163,29 @@ def _cross_rows(a, b):
     return result
 
 
+def _camera_batches(groups):
+    """Share camera work across adjacent links while preserving the original row order.
+
+    Keep singletons separate since BLAS can round matrix-vector and matrix-matrix
+    products differently. Stop combining groups at 4096 rows to limit the six
+    camera perturbations' workspace. A single large group stays intact.
+    """
+    batches, block = [], []
+    count = 0
+    for group in groups:
+        size = len(group.observed)
+        if block and (count == 1 or size == 1 or count + size > 4096):
+            batches.append(block)
+            block, count = [], 0
+        block.append((group, slice(count, count + size)))
+        count += size
+    if block:
+        batches.append(block)
+    for block in batches:
+        points = [group.observed for group, _ in block]
+        yield points[0] if len(points) == 1 else np.concatenate(points), block
+
+
 class _UpperObjective:
     """Analytic joint Jacobian; only six camera coordinates use tiny FD matrices.
 
@@ -191,6 +214,7 @@ class _UpperObjective:
         self._cached_x = None
         self._whiteners = None
         self._frame_counts = [sum(len(g.observed) for g in groups) for _, groups in matches]
+        self._blocks = [(frame, list(_camera_batches(groups))) for frame, groups in matches]
         self.encoder_sigma_rad = encoder_sigma_rad
         self.point_noise_model = point_noise_model
         self.axial_floor_fraction = axial_floor_fraction
@@ -237,16 +261,20 @@ class _UpperObjective:
             offset += count
 
     def _whiten(self, values):
-        if self._point_factors is not None:
+        # Maintain a single independent output, even when both noise models
+        # apply. Each frame occupies its own contiguous interval.
+        if self._point_factors is None:
+            result = values.copy()
+        else:
             divisor = self._point_factors if values.ndim == 1 else self._point_factors[:, None]
-            values = values / divisor
-        if self._whiteners is None:
-            return values.copy()
-        rows, offset = [], 0
-        for count, whitener in zip(self._frame_counts, self._whiteners, strict=True):
-            rows.append(whitener.apply(values[offset : offset + count]))
-            offset += count
-        return np.concatenate(rows)
+            result = values / divisor
+        if self._whiteners is not None:
+            offset = 0
+            for count, whitener in zip(self._frame_counts, self._whiteners, strict=True):
+                rows = slice(offset, offset + count)
+                result[rows] = whitener.apply(result[rows])
+                offset += count
+        return result
 
     def _evaluate(self, x):
         if self._cached_x is not None and np.array_equal(x, self._cached_x):
@@ -272,22 +300,27 @@ class _UpperObjective:
         errors = np.empty(total)
         jacobian = np.empty((total, self.layout.size))
         start = 0
-        for frame, groups in self.matches:
+        for frame, batches in self._blocks:
             transforms, screws = _frame_fk(self.robot, frame, x[: self.n], with_jacobian=True)
-            for group in groups:
-                t = transforms[group.link]
-                model = transform_points(t, group.local_points)
-                normals = group.local_normals @ t[:3, :3].T
-                corrected_observed = group.observed * depth_scale
-                observed = transform_points(camera, corrected_observed)
-                rows = slice(start, start + len(observed))
+            for points, groups in batches:
+                rows = slice(start, start + len(points))
                 start = rows.stop
+                corrected_observed = points * depth_scale
+                observed = transform_points(camera, corrected_observed)
+                model = np.empty_like(observed)
+                normals = np.empty_like(observed)
+                for group, local in groups:
+                    t = transforms[group.link]
+                    model[local] = transform_points(t, group.local_points)
+                    normals[local] = group.local_normals @ t[:3, :3].T
+
                 errors[rows] = _sum_xyz(normals * (observed - model))
-                s = screws[group.link]
-                jacobian[rows, : self.n] = -normals @ s[:3] + _cross_rows(normals, observed) @ s[3:]
+                cross = _cross_rows(normals, observed)
+                block = jacobian[rows, : self.n]
+                for group, local in groups:
+                    s = screws[group.link]
+                    block[local] = -normals[local] @ s[:3] + cross[local] @ s[3:]
                 if self.estimate_camera:
-                    # Batch the six camera perturbations for this group, then
-                    # project each point displacement onto its plane normal.
                     displacement = corrected_observed @ rotation_derivatives
                     displacement += translation_derivatives
                     displacement *= normals

@@ -51,3 +51,25 @@ def test_articulated_point_plane_jacobian_at_nonzero_residual(
     changed = objective.jac(x)
     changed[:] = 0.0
     np.testing.assert_array_equal(objective.jac(x), analytic)
+
+
+def test_camera_batches_preserve_individual_products_and_group_order():
+    robot, surfaces, frames, nominal, _, _ = upper_problem()
+    rng = np.random.default_rng(108)
+    groups = []
+    # Cross the workspace boundary, include consecutive singletons and
+    # keep a single group that is larger than the usual combined batch.
+    for i, count in enumerate((2, 9, 1, 1, 23, 4073, 3, 4097)):
+        points, normals, observed = rng.normal(size=(3, count, 3))
+        groups.append(_MatchGroup(surfaces[i % len(surfaces)].link, points, normals, observed))
+
+    def objective(selected):
+        return _UpperObjective(
+            robot, [(frames[0], selected)], nominal, 0.001, True, estimate_depth_scale=True
+        )
+
+    combined = objective(groups)
+    individual = [objective([g]) for g in groups]
+    x = rng.normal(0, 0.02, combined.layout.size)
+    np.testing.assert_array_equal(combined.fun(x), np.concatenate([o.fun(x) for o in individual]))
+    np.testing.assert_array_equal(combined.jac(x), np.concatenate([o.jac(x) for o in individual]))
