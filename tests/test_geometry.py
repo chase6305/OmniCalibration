@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from omnicalib.geometry import (
+    _se3_log_batch,
     inverse,
     mean_se3,
     pose,
@@ -20,6 +21,19 @@ def test_se3_round_trip(angle):
     transform = se3_exp(xi)
     np.testing.assert_allclose(se3_exp(se3_log(transform)), transform, atol=1e-9)
     np.testing.assert_allclose(inverse(transform) @ transform, np.eye(4), atol=1e-12)
+
+
+def test_batched_logs_match_scalar_at_both_rotation_branches():
+    rng = np.random.default_rng(709)
+    angles = [0.0, 1e-11, 0.999e-5, 1.001e-5, np.pi - 1e-9, np.pi]
+    angles = np.r_[angles, rng.uniform(0, np.pi, 384)]
+    axes = rng.normal(size=(len(angles), 3))
+    axes /= np.linalg.norm(axes, axis=1)[:, None]
+    transforms = np.repeat(np.eye(4)[None], len(angles), axis=0)
+    transforms[:, :3, :3] = so3_exp(axes * angles[:, None])
+    transforms[:, :3, 3] = rng.normal(size=axes.shape)
+    for group in (transforms[::-1], transforms[:2], transforms[-1:]):
+        np.testing.assert_array_equal(_se3_log_batch(group), [se3_log(t) for t in group])
 
 
 def test_pose_derivatives_match_six_full_pose_differences_exactly():

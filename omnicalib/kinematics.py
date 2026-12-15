@@ -283,3 +283,69 @@ class SelectedRobot:
 
     def calibration_independent_links(self):
         return self.robot.calibration_independent_links(self.active_names)
+
+
+def _batch_fk(robot, links):
+    """Prepare repeated FK on built-in double precision trees only."""
+    model = robot.robot if type(robot) is SelectedRobot else robot
+    if type(model) is not Robot or not robot.active_names:
+        return None
+    # In NumPy 1.x a float32 axis multiplied by a scalar can stay float32.
+    # Keep scalar FK for custom models and nonstandard coordinate types.
+    if any(
+        np.asarray(j.axis).dtype.kind not in "iu" and np.asarray(j.axis).dtype != float
+        for j in model._ordered
+        if j.kind != "fixed"
+    ):
+        return None
+    return _BatchFK(robot._for_links(links))
+
+
+class _BatchFK:
+    """Compute all joint motions in one batch, then follow the tree in FK order."""
+
+    def __init__(self, robot):
+        self.columns = None
+        if type(robot) is SelectedRobot:
+            self.columns = np.fromiter(robot._columns, dtype=int)
+            state = robot._full_positions(np.zeros(len(self.columns)), None)
+            robot = robot.robot
+            self.fixed = robot._positions(state)
+        self.root = robot.root
+        moving = [j for j in robot._ordered if j.kind != "fixed"]
+        moving.sort(key=lambda j: j.kind == "prismatic")
+        self.rotations = sum(j.kind != "prismatic" for j in moving)
+        self.axes = np.array([j.axis for j in moving], dtype=float)
+        drivers = [robot._drivers[j.name] for j in moving]
+        # A mimic of a fixed joint has no source and a zero gain.
+        self.indices = np.array([0 if i is None else i for i, _, _ in drivers], dtype=int)
+        self.gains = np.array([g for _, g, _ in drivers])[:, None]
+        self.biases = np.array([b for _, _, b in drivers])[:, None]
+        slots = {j.name: i for i, j in enumerate(moving)}
+        self.steps = [(j, slots.get(j.name)) for j in robot._ordered]
+
+    def __call__(self, q):
+        count = len(q)
+        positions = q.T
+        if self.columns is not None:
+            positions = np.empty((len(self.fixed), count))
+            positions[:] = self.fixed[:, None]
+            positions[self.columns] = q.T
+        poses = {self.root: np.broadcast_to(np.eye(4), (count, 4, 4))}
+        moving = len(self.indices)
+        if moving:
+            values = self.gains * positions[self.indices] + self.biases
+            delta = self.axes[:, None, :] * values[:, :, None]
+            motions = np.zeros((moving, count, 4, 4))
+            motions[:, :, 3, 3] = 1.0
+            n = self.rotations
+            if n:
+                rotations = so3_exp(delta[:n].reshape(-1, 3))
+                motions[:n, :, :3, :3] = rotations.reshape(n, count, 3, 3)
+            if n < moving:
+                motions[n:, :, :3, :3] = np.eye(3)
+                motions[n:, :, :3, 3] = delta[n:]
+        for joint, slot in self.steps:
+            before = poses[joint.parent] @ joint.origin
+            poses[joint.child] = before if slot is None else before @ motions[slot]
+        return poses

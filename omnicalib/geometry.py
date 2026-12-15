@@ -92,6 +92,33 @@ def se3_log(transform):
     return np.r_[np.linalg.solve(_left_jacobian(phi), transform[:3, 3]), phi]
 
 
+def _se3_log_batch(transforms):
+    """Evaluate se3_log on a stack of poses, preserving scalar rounding."""
+    phi = so3_log(transforms[:, :3, :3])
+    x, y, z = phi.T
+    k = np.zeros((len(phi), 3, 3))
+    k[:, 0, 1], k[:, 0, 2], k[:, 1, 2] = -z, y, -x
+    k[:, 1, 0], k[:, 2, 0], k[:, 2, 1] = z, -y, x
+
+    # Match the scalar norm's dot product and scalar powers in _left_jacobian.
+    # An axis reduction or array ** can change a finite difference by several ulps.
+    angle = np.sqrt((phi[:, None, :] @ phi[:, :, None])[:, 0, 0])
+    small = angle < 1e-5
+    a, b = np.empty_like(angle), np.empty_like(angle)
+    if small.any():
+        t = angle[small]
+        t2, t4 = np.float_power(t, 2), np.float_power(t, 4)
+        a[small] = 0.5 - t2 / 24 + t4 / 720
+        b[small] = 1 / 6 - t2 / 120 + t4 / 5040
+    t = angle[~small]
+    a[~small] = (1 - np.cos(t)) / np.float_power(t, 2)
+    b[~small] = (t - np.sin(t)) / np.float_power(t, 3)
+    left = np.eye(3) + a[:, None, None] * k + (b[:, None, None] * k) @ k
+    # An explicit column works with both NumPy 1 and 2 batched solves.
+    translation = np.linalg.solve(left, transforms[:, :3, 3:4])[:, :, 0]
+    return np.concatenate((translation, phi), axis=1)
+
+
 def transform_points(transform, points):
     return np.asarray(points) @ transform[:3, :3].T + transform[:3, 3]
 

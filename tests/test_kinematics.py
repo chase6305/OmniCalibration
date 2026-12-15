@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from omnicalib.geometry import pose, transform_points
-from omnicalib.kinematics import Joint, Robot, _rotation_screw
+from omnicalib.kinematics import Joint, Robot, _batch_fk, _rotation_screw
 from omnicalib.observability import jacobian
 
 
@@ -86,6 +86,33 @@ def test_selected_screws_accumulate_mimic_chain_in_requested_column_order():
     analytic = screws["tool"][:3] + np.cross(screws["tool"][3:].T, world).T
     numeric = jacobian(lambda v: transform_points(selected.fk(v, fixed)["tool"], point)[0], q)
     np.testing.assert_allclose(analytic, numeric, atol=1e-8)
+
+
+def test_batch_fk_keeps_selected_order_fixed_states_and_off_path_mimic_sources():
+    x, y, z = np.eye(3)
+    model = Robot(
+        "base",
+        [
+            Joint("motor", "base", "unused", pose(), z, "continuous"),
+            Joint("pin", "base", "mount", pose(translation=x), x, "fixed"),
+            Joint("slide", "mount", "arm", pose(), x, "prismatic"),
+            Joint("bend", "arm", "elbow", pose(), y),
+            Joint("gear", "elbow", "hand", pose(), z, mimic="motor", multiplier=-2),
+            Joint("jaw", "hand", "tool", pose(), x, "prismatic", mimic="gear", offset=0.1),
+            Joint("stop", "base", "rest", pose(), y, mimic="pin", offset=0.2),
+        ],
+    )
+    selected = model.select(["slide", "motor"], {"bend": 0.24, "motor": -0.9})
+    rng = np.random.default_rng(708)
+    for robot in (model, selected):
+        states = rng.normal(size=(7, len(robot.active_names)))[:, ::-1]
+        for links in (["base"], ["arm"], ["rest", "tool"]):
+            batch = _batch_fk(robot, links)(states)
+            assert "unused" not in batch
+            for i, q in enumerate(states):
+                expected = robot.fk(q)
+                for link, matrices in batch.items():
+                    np.testing.assert_array_equal(matrices[i], expected[link])
 
 
 def test_urdf_origin_axis_and_mimic(tmp_path):
