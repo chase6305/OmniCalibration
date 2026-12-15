@@ -138,6 +138,20 @@ def test_exact_ties_across_leaves_and_empty_rows(native):
     np.testing.assert_array_equal(hits[-1], [0, 0.5, 0])
 
 
+def test_all_six_box_planes_are_inclusive_at_one_ulp_resolution(native):
+    # A point mesh gives every branch the same zero-volume bounds.
+    tree = native.build(np.zeros((75, 3, 3)))
+    limit = 0.125
+    radius = limit + 1e-10
+    directions = np.concatenate((np.eye(3), -np.eye(3)))
+    points = np.vstack((radius * directions, np.nextafter(radius, np.inf) * directions))
+    closest, _, ids = native.project(tree, points, np.full(len(points), limit), 1e-13)
+    np.testing.assert_array_equal(np.frombuffer(ids, np.int64), [0] * 6 + [-1] * 6)
+    projected = np.frombuffer(closest, float).reshape(-1, 3)
+    np.testing.assert_array_equal(projected[:6], 0.0)
+    assert np.isnan(projected[6:]).all()
+
+
 def test_native_buffers_keep_geometry_alive_and_release_it_with_tree(native):
     # A byte offset of one exercises unaligned, contiguous NumPy input.
     storage = bytearray(1 + 9 * 8)

@@ -399,28 +399,42 @@ def _match_triangles(
                 eligible |= box_distances(surface.mesh.bounds, local) < distance
         best_distance[~eligible] = 0.0
 
-    def search(radii, candidate_cache=None):
+    def search(radii, candidate_cache=None, subset=None):
+        points, best = observed, best_distance
+        if subset is not None:
+            points, best = observed[subset], best_distance[subset]
+            if len(points) == 1 and count > 1:
+                # A singleton would switch BLAS from a matrix product to a
+                # vector product and can change the final projection by an ulp.
+                points = points.repeat(2, axis=0)
         for i, surface in enumerate(surfaces):
             if surface._triangle_index is None:
                 surface._triangle_index = TriangleIndex(surface.mesh)
             index = surface._triangle_index
-            local = transform_points(inverse(transforms[surface.link]), observed)
-            hits = index.improvements(local, best_distance, radii, cache=candidate_cache)
+            local = transform_points(inverse(transforms[surface.link]), points)[: len(best)]
+            hits = index.improvements(local, best, radii, cache=candidate_cache)
             if hits is None:
                 continue
             rows, closest, distances, triangle = hits
-            best_surface[rows], best_distance[rows] = i, distances
-            best_points[rows] = closest
-            best_normals[rows] = index.normals[triangle]
+            best[rows] = distances
+            original = rows if subset is None else subset[rows]
+            best_surface[original] = i
+            best_points[original] = closest
+            best_normals[original] = index.normals[triangle]
             if directions is not None:
-                directions[rows] = local[rows] - closest
+                directions[original] = local[rows] - closest
+        if subset is not None:
+            best_distance[subset] = best
 
-    search(limits, cache)
+    if anchor_links is None:
+        search(limits, cache)
+    else:
+        search(limits[eligible], subset=np.flatnonzero(eligible))
     # A numerically optimistic bound must never drop an observation. Unmatched
     # rows searched at the original gate already have a definitive result.
-    retry = best_distance > limits
-    if retry.any():
-        search(np.where(retry, distance, -1.0))
+    retry = np.flatnonzero(best_distance > limits)
+    if len(retry):
+        search(np.full(len(retry), distance), subset=retry)
     # Normalize the final winner once, after any competition and retries.
     # Its link-local Euclidean distance was already computed by the query.
     if directions is not None:

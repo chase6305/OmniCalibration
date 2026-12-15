@@ -38,10 +38,15 @@ SOFTWARE.
 #include <memory>
 #include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define OMNICALIB_SSE2
+#endif
+
 namespace {
 using Index = std::int64_t;
 constexpr char capsule_name[] = "omnicalib._bvh.Tree";
-constexpr size_t leaf_size = 16;
+constexpr size_t leaf_size = 32;
 
 struct Point {
     double x, y, z;
@@ -61,8 +66,17 @@ struct Box {
         hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
     }
     bool overlaps(const Box& b) const {
-        return lo.x <= b.hi.x && lo.y <= b.hi.y && lo.z <= b.hi.z &&
-               hi.x >= b.lo.x && hi.y >= b.lo.y && hi.z >= b.lo.z;
+        // Evaluate all six inclusive comparisons without a branch per plane.
+        // Pack x and y together, then check the two z limits as a pair.
+#ifdef OMNICALIB_SSE2
+        const auto lower = _mm_cmple_pd(_mm_set_pd(lo.y, lo.x), _mm_set_pd(b.hi.y, b.hi.x));
+        const auto upper = _mm_cmple_pd(_mm_set_pd(b.lo.y, b.lo.x), _mm_set_pd(hi.y, hi.x));
+        const auto z = _mm_cmple_pd(_mm_set_pd(lo.z, b.lo.z), _mm_set_pd(b.hi.z, hi.z));
+        return _mm_movemask_pd(_mm_and_pd(_mm_and_pd(lower, upper), z)) == 3;
+#else
+        return (lo.x <= b.hi.x) & (lo.y <= b.hi.y) & (lo.z <= b.hi.z) &
+               (b.lo.x <= hi.x) & (b.lo.y <= hi.y) & (b.lo.z <= hi.z);
+#endif
     }
     double distance(Point p) const {
         const Point delta{std::max({lo.x - p.x, p.x - hi.x, 0.0}),

@@ -78,6 +78,32 @@ def test_overly_tight_previous_bound_retries_at_the_original_gate():
     _assert_same_matches(_match_frame(*args, previous=previous), _match_frame(*args))
 
 
+@pytest.mark.parametrize("rows", [[1], [0, 2]])
+def test_retry_projects_only_unresolved_rows_in_the_original_coordinates(monkeypatch, rows):
+    robot, surfaces = _parallel_plates()
+    transform = se3_exp([0.5, -0.2, 0.8, -0.44, 0.28, 0.86])
+    mount = Joint("mount", "root", "base", transform, np.array([0, 0, 1]), "fixed")
+    robot = Robot("root", [mount, *robot.joints])
+    frame = DepthFrame([0.25], [[0.38, 0.1, 0.06], [0.39, -0.85, 0.04], [-0.42, 0.5, 0.07]])
+    args = (robot, surfaces, frame, [0.0], transform, 0.2, "triangle", 0)
+    expected = _match_frame(*args)
+    previous = _match_frame(*args)
+    previous[0].local_points[rows] = frame.points_camera[rows]
+
+    queries = []
+    index = surfaces[0]._triangle_index
+    improvements = index.improvements
+
+    def record(points, *args, **kwargs):
+        queries.append(points.copy())
+        return improvements(points, *args, **kwargs)
+
+    monkeypatch.setattr(index, "improvements", record)
+    _assert_same_matches(_match_frame(*args, previous=previous), expected)
+    first, retry = queries
+    np.testing.assert_array_equal(retry, first[rows])
+
+
 def test_anchor_search_keeps_competing_links_and_skips_unreachable_rows():
     robot, surfaces = _parallel_plates()
     frame = DepthFrame([0.25], [[0, 0, 0.0625], [0, 0, 0.1875], [0, 0, 0.3125]])

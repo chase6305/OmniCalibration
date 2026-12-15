@@ -184,7 +184,7 @@ class TriangleIndex:
         """Find rows strictly improving on earlier links within inclusive search limits.
 
         ICP supplies link-local coordinates and one distance of each kind per
-        observation. Negative search limits skip resolved rows during retries.
+        observation. A negative search limit excludes that row.
         """
         points = np.ascontiguousarray(points, dtype=float)
         best = np.ascontiguousarray(best, dtype=float)
