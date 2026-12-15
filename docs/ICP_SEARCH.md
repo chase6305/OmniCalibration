@@ -262,7 +262,7 @@ depth preview PNG matched byte for byte. The [cold-search test](../tests/test_tr
 also compares a complete joint, camera and scale fit against fresh searches
 at the original gate without requiring robot assets.
 
-The locked environment passed **214 tests**. Trimesh 4.4.0 passed 101
+The locked environment passed **216 tests**. Trimesh 4.4.0 passed 101
 focused tests. Each of three additional environments passed 165 focused
 tests, covering Rtree 1.3.0, NumPy 2.2.6, and Python 3.12.14 with NumPy
 2.5.5. Under Python 3.12, we also replayed each saved dataset once on main
@@ -283,6 +283,21 @@ missing case, and a second resume reused all 56. A switch to the other
 backend was rejected before writing. Merging shards with different
 dependency versions also stops before any writes.
 
+The [merge script](../scripts/merge_benchmarks.py) publishes the exact bytes
+it decoded after checking for duplicate JSON keys and non-finite numbers.
+Legacy records with either issue still go through the original JSON
+normalization step. Each checkpoint is replaced atomically.
+
+We split 400 archived v0.3.0 trials into two disjoint shards of 200.
+Merging into a fresh directory took **0.874 s** at `8e3272b` and **0.200 s**
+at `72e7182` (4.38×). These medians use six alternating pairs of fresh
+processes on one CPU after imports. They include reading, aggregation,
+copying the snapshot and writing the outputs. Median peak RSS was
+69.93 MiB for both versions. Checkpoints and snapshot files matched byte
+for byte. Metadata matched after excluding the merge timestamp. Giving each
+version two copies of the same batch also preserved all records and
+skipped all duplicates for the 56-, 64- and 240-trial plans.
+
 During `--resume` the runner extracts the statistics while verifying each
 checkpoint. It keeps the samples in memory and adds them in plan order.
 The detailed fit history and covariance stay in the checkpoint files.
@@ -297,8 +312,8 @@ RSS was 68.80 and 68.68 MiB. All checkpoint bytes were unchanged. Summaries
 matched after removing the resume timestamp and making four verified
 snapshot paths relative to each batch. The same comparison passed for
 12 and 24 selected records. All 400 intermediate summaries for the archive
-below also matched the earlier runner. The resume and comparison tests
-passed in four additional environments, 37 tests in each.
+below also matched the earlier runner. The merge, resume and comparison tests
+passed in four additional environments, 39 tests in each.
 
 The [batch comparator](../scripts/compare_benchmarks.py) reads one pair of
 histories at a time in case and seed order. It checks identity from the JSON

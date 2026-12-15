@@ -183,7 +183,8 @@
     "differences_from_native_batch": 0,
     "exception_records": 0,
     "verified_asset_files": 20,
-    "rechecked_at": "b0e71152ed007e9b44061eed38747fcbff605303"
+    "rechecked_at": "b0e71152ed007e9b44061eed38747fcbff605303",
+    "rechecked_after_merge_change": "72e71821de174a07007f2bafb6981e7f459ebf9f"
   },
   "extended_regression": {
     "legacy_commit": "3933a7d1a2dd339c7964d61320c2f3156b35bba3",
@@ -372,7 +373,7 @@
       "passed": 210
     },
     "locked_final": {
-      "passed": 214
+      "passed": 216
     },
     "core_only": {
       "passed": 125,
@@ -480,6 +481,19 @@
     "resume_and_comparator": {
       "runner_commit": "b0e71152ed007e9b44061eed38747fcbff605303",
       "passed_per_environment": 37,
+      "environments": [
+        "Rtree 1.3.0",
+        "NumPy 2.2.6",
+        "core only",
+        "CPython 3.12.14 with NumPy 2.5.5"
+      ]
+    },
+    "locked_at_resume_runner": {
+      "passed": 214
+    },
+    "merge_resume_and_comparator": {
+      "runner_commit": "72e71821de174a07007f2bafb6981e7f459ebf9f",
+      "passed_per_environment": 39,
       "environments": [
         "Rtree 1.3.0",
         "NumPy 2.2.6",
@@ -1074,5 +1088,61 @@
       "fully_cached_subset_sizes": [12, 24, 240],
       "summary_changes": 0
     }
+  },
+  "batch_merge": {
+    "before_commit": "8e3272be1414a2b364888803caa219bd087be46e",
+    "after_commit": "72e71821de174a07007f2bafb6981e7f459ebf9f",
+    "scope": "Two 200-record shards of archived v0.3.0 trials. Alternating fresh processes on one CPU. After imports, time covers parsing, aggregation and publication to a fresh destination including run files, snapshot and reports. RSS is the whole-process peak. Compared all run and snapshot bytes and all manifest and summary fields except merged_utc.",
+    "source_sha256": "4e38f9a6b89ed195d8eb216fba6d8f198701f8f0231ccb12a25fa64c0d020085",
+    "merged_shard_sizes": [200, 200],
+    "pairs": 6,
+    "measurements": {
+      "old": {
+        "seconds": [0.8524196851067245, 0.909218205139041, 0.8643924638163298, 0.872470635920763, 0.8748437811154872, 0.9345579140353948],
+        "peak_rss_bytes": [73330688, 73326592, 73322496, 73326592, 73326592, 73322496],
+        "median_seconds": 0.8736572085181251,
+        "median_peak_rss_bytes": 73326592.0
+      },
+      "new": {
+        "seconds": [0.21209061099216342, 0.19887497485615313, 0.20042549399659038, 0.19840264692902565, 0.20866811205632985, 0.19750538491643965],
+        "peak_rss_bytes": [73064448, 73576448, 73322496, 73052160, 73576448, 73326592],
+        "median_seconds": 0.19965023442637175,
+        "median_peak_rss_bytes": 73324544.0
+      }
+    },
+    "speedup": 4.375938806324406,
+    "script_sha256": {
+      "old": {
+        "merge_benchmarks.py": "644c4009b50e636d6dbe1a8e8e44c42f77a94a6d475c2d87ef15ce6f45153759",
+        "compare_benchmarks.py": "cb27eec68a5a59947be23c842619e39fe550db842db7d0de2aed4a8b3622131f",
+        "benchmark.py": "20d8512a13548608e484f21a899fcd706a33fffdcf748805641ce740699a6c1b"
+      },
+      "new": {
+        "merge_benchmarks.py": "002d1ea5b90c374519ef7c2ec6c60bd16b4afb517e596a9b916faced825d5bf0",
+        "compare_benchmarks.py": "ced3284cf8317b912dbcdfe33c56aa6c9dbfd93c361848cdad0672f160e1a69c",
+        "benchmark.py": "20d8512a13548608e484f21a899fcd706a33fffdcf748805641ce740699a6c1b"
+      }
+    },
+    "checkpoint_index_sha256": "b134b6c46fbb6ee347feafdac5215603712a55db1f65a933c34aa215260513f9",
+    "groups_sha256": "c30905ac2d11c528f920b67347d08f050cdc4ed84e991a2a3401cb1eb7549294",
+    "unchanged_runs": 400,
+    "summary_differences": 0,
+    "additional_duplicate_checks": [
+      {
+        "unchanged": 56,
+        "ignored_duplicates": 56,
+        "differences": 0
+      },
+      {
+        "unchanged": 64,
+        "ignored_duplicates": 64,
+        "differences": 0
+      },
+      {
+        "unchanged": 240,
+        "ignored_duplicates": 240,
+        "differences": 0
+      }
+    ]
   }
 }
