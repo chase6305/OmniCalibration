@@ -489,6 +489,25 @@ def _match_triangles(
     return best_distance, best_surface, best_points, best_normals
 
 
+def _trim_limit(distances, fraction):
+    """Linear quantile for one nonempty group of finite match distances."""
+    q = 1 - fraction
+    if not isinstance(q, float):
+        return np.quantile(distances, q)
+    rank = (len(distances) - 1) * q
+    lower = int(rank)
+    weight = rank - lower
+    if not weight:
+        return np.partition(distances, lower)[lower]
+    ordered = np.partition(distances, (lower, lower + 1))
+    a, b = ordered[lower], ordered[lower + 1]
+    # Interpolate from the closer endpoint as in np.quantile. Rounding to b
+    # can keep an additional group of tied observations at the threshold.
+    if weight < 0.5:
+        return a + (b - a) * weight
+    return b - (b - a) * (1 - weight)
+
+
 def _match_frame(
     robot,
     surfaces,
@@ -540,20 +559,15 @@ def _match_frame(
             cache,
         )
     retained = best_surface >= 0
-    if trim_fraction and retained.any():
-        if trim_scope == "frame":
-            retained &= best_distance <= np.quantile(best_distance[retained], 1 - trim_fraction)
-        else:
-            # A global quantile can erase a small but informative wrist/hand.
-            # Preserve each represented link; do not hard-trim tiny groups.
-            for i in range(len(surfaces)):
-                rows = np.flatnonzero(retained & (best_surface == i))
-                if len(rows) >= 10:
-                    threshold = np.quantile(best_distance[rows], 1 - trim_fraction)
-                    retained[rows] &= best_distance[rows] <= threshold
+    if trim_fraction and trim_scope == "frame" and retained.any():
+        retained &= best_distance <= _trim_limit(best_distance[retained], trim_fraction)
     groups = []
     for i, surface in enumerate(surfaces):
         rows = np.flatnonzero(retained & (best_surface == i))
+        # Preserve each represented link and do not hard-trim tiny groups.
+        if trim_fraction and trim_scope == "link" and len(rows) >= 10:
+            distances = best_distance[rows]
+            rows = rows[distances <= _trim_limit(distances, trim_fraction)]
         if len(rows):
             groups.append(
                 _MatchGroup(
