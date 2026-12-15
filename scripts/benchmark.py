@@ -11,6 +11,7 @@ import time
 import traceback
 from collections import defaultdict
 from dataclasses import asdict, dataclass
+from itertools import product
 from pathlib import Path
 
 # Avoid oversubscribing the shared workstation; set before importing NumPy.
@@ -37,6 +38,27 @@ def source_fingerprint(root):
 
 def _case_settings(plan, case):
     return {**plan.get("defaults", {}), **case.get("settings", {})}
+
+
+def _trials(plan, cases, seeds, order):
+    """Keep each case's seed order while optionally shortening the gap between views."""
+    if order == "plan":
+        yield from product(cases, seeds)
+        return
+
+    # Grouping is only a scheduling hint. The model and image caches still
+    # validate the actual assets, camera and transforms before every reuse.
+    models = defaultdict(list)
+    for case in cases:
+        settings = _case_settings(plan, case)
+        model = case["config"], bool(settings.get("include_anchor", True))
+        models[model].append((str(settings.get("posture_mode", "random")), case))
+    for group in models.values():
+        # Keep reaching poses from evicting random poses between noise variants.
+        group.sort(key=lambda item: item[0])
+        for seed in seeds:
+            for _, case in group:
+                yield case, seed
 
 
 def verify_resume_inputs(
@@ -222,9 +244,10 @@ class BatchSummary:
         self.total += 1
         self.failed |= sample is None
 
-    def groups(self):
+    def groups(self, case_order=None):
         """Build a JSON-ready mapping, sharing entries for unchanged cases."""
-        return {name: stats.snapshot() for name, stats in self._groups.items()}
+        names = self._groups if case_order is None else case_order
+        return {name: self._groups[name].snapshot() for name in names if name in self._groups}
 
 
 def summarize(records):
@@ -242,6 +265,11 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", help="override plan seeds")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--asset-root", type=Path)
+    parser.add_argument(
+        "--order", choices=("plan", "model-seed"), default="plan",
+        help="Run all seeds per case (default) or group cases by robot config, anchors and "
+        "seed to reuse views with a small render cache",
+    )
     parser.add_argument(
         "--reuse-model", action="store_true",
         help="Keep one verified model and its triangle indices between fits in this process",
@@ -287,6 +315,7 @@ def main():
         "triangle_backend": triangle_backend(),
         "render_cache_limits_mib": [args.render_cache_mib],
         "model_reuse_modes": [args.reuse_model],
+        "run_orders": [args.order],
         "plan": plan,
         "seeds": seeds,
         "environment": environment_versions(),
@@ -328,6 +357,7 @@ def main():
         manifest["model_reuse_modes"] = sorted(
             set(previous.get("model_reuse_modes", [False])) | {args.reuse_model}
         )
+        manifest["run_orders"] = sorted(set(previous.get("run_orders", ["plan"])) | {args.order})
         manifest["started_utc"] = previous["started_utc"]
         manifest["resumed_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     elif any((args.output / "runs").glob("*.json")):
@@ -371,10 +401,11 @@ def main():
     manifest["input_configs"] = input_configs
     write_json(args.output / "manifest.json", manifest)
     cases = [c for c in plan["cases"] if args.case is None or c["id"] in args.case]
+    case_order = [c["id"] for c in cases]
     total = len(cases) * len(seeds)
-    for index, (case, seed) in enumerate((c, s) for c in cases for s in seeds):
-        # Replay the validated samples in plan order, including failed runs
-        # (None), so intermediate statistics and floating-point sums agree.
+    for index, (case, seed) in enumerate(_trials(plan, cases, seeds, args.order)):
+        # Cached samples, including recorded failures, appear exactly where
+        # a fresh fit would have been added in this execution order.
         identity = case["id"], seed
         if identity in checkpoints:
             summary.add_sample(case["id"], checkpoints[identity])
@@ -441,7 +472,7 @@ def main():
                 **manifest,
                 "completed_runs": summary.total,
                 "planned_runs": total,
-                "groups": summary.groups(),
+                "groups": summary.groups(case_order),
             },
         )
     if model_cache is not None:

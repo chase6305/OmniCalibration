@@ -115,6 +115,9 @@ def main():
         "model_reuse_modes": sorted(
             {mode for m in manifests for mode in m.get("model_reuse_modes", [False])}
         ),
+        "run_orders": sorted(
+            {order for m in manifests for order in m.get("run_orders", ["plan"])}
+        ),
         "merged_from": [str(d) for d in args.directories],
         "merged_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "duplicate_checkpoints_ignored": duplicates,

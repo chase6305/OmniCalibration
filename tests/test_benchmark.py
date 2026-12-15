@@ -83,6 +83,84 @@ def test_changed_inputs_cannot_reuse_a_frozen_batch(tmp_path, changed):
         verify_resume_inputs(*args, backend=backend)
 
 
+def test_model_seed_order_respects_anchors_postures_and_seed_order():
+    cases = [
+        {"config": "arm", "id": "base"},
+        {"config": "other", "id": "other"},
+        {"config": "arm", "id": "reaching", "settings": {"posture_mode": "reaching"}},
+        {"config": "arm", "id": "anchor", "settings": {"include_anchor": True}},
+        {"config": "arm", "id": "noise", "settings": {"include_anchor": False}},
+    ]
+    plan = {"cases": cases, "defaults": {"include_anchor": False}}
+    original = copy.deepcopy(plan)
+    seeds = [5, 2]
+    trials = benchmark._trials(plan, cases, seeds, "model-seed")
+    assert [(case["id"], seed) for case, seed in trials] == [
+        ("base", 5), ("noise", 5), ("reaching", 5),
+        ("base", 2), ("noise", 2), ("reaching", 2),
+        ("other", 5), ("other", 2), ("anchor", 5), ("anchor", 2),
+    ]
+    assert list(benchmark._trials(plan, cases, seeds, "plan")) == [
+        (case, seed) for case in cases for seed in seeds
+    ]
+    assert plan == original
+
+
+def test_grouped_batch_keeps_checkpoint_keys_and_plan_summary_order(tmp_path, monkeypatch):
+    urdf = tmp_path / "robot.urdf"
+    urdf.write_text("<robot/>")
+    config = tmp_path / "model.json"
+    config.write_text(json.dumps({"asset_root": str(tmp_path), "urdf": urdf.name}))
+    cases = [
+        {"id": "base", "config": str(config)},
+        {"id": "unanchored", "config": str(config), "settings": {"include_anchor": False}},
+        {"id": "noisy", "config": str(config), "settings": {"noise_m": 0.2}},
+    ]
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"seeds": [3, 1, 2], "cases": cases}))
+    calls = []
+
+    def fit(path, *, seed, noise_m=0, include_anchor=True, **options):
+        calls.append((seed, noise_m, include_anchor))
+        return {
+            "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
+            "joint_names": ["j"],
+            "diagnostics": {"parameters": 1, "rank": 1, "sigma": [1]},
+            "success": True,
+            "icp_converged": True,
+            "max_joint_error_deg": seed / 100 + noise_m,
+            "joint_error_deg": [seed / 100 + noise_m],
+            "proposal": {"parameters": [{"decision": "propose"}]},
+        }
+
+    monkeypatch.setattr(benchmark, "run_asset_demo", fit)
+    monkeypatch.setattr(benchmark.time, "perf_counter", lambda: 0.0)
+
+    def batch(output, *flags):
+        args = ["benchmark", "--plan", str(plan), "--output", str(output), *flags]
+        monkeypatch.setattr(sys, "argv", args)
+        benchmark.main()
+        return json.loads((output / "summary.json").read_text())
+
+    baseline, grouped = tmp_path / "baseline", tmp_path / "grouped"
+    reference = batch(baseline)
+    calls.clear()
+    result = batch(grouped, "--order", "model-seed")
+    assert calls[:4] == [(3, 0, True), (3, 0.2, True), (1, 0, True), (1, 0.2, True)]
+    assert result["groups"] == reference["groups"]
+    assert list(result["groups"]) == ["base", "unanchored", "noisy"]
+    assert result["run_orders"] == ["model-seed"]
+    saved = {p.name: p.read_bytes() for p in (baseline / "runs").glob("*.json")}
+    assert len(saved) == 9
+    assert {p.name: p.read_bytes() for p in (grouped / "runs").glob("*.json")} == saved
+    next((grouped / "runs").glob("noisy__seed_1__*.json")).unlink()
+    calls.clear()
+    resumed = batch(grouped, "--resume")
+    assert calls == [(1, 0.2, True)]
+    assert resumed["groups"] == reference["groups"]
+    assert resumed["run_orders"] == ["model-seed", "plan"]
+
+
 def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monkeypatch, tmp_path):
     (tmp_path / "robot.urdf").write_text("<robot/>")
     config = tmp_path / "model.json"
@@ -116,11 +194,17 @@ def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monke
     monkeypatch.setattr(benchmark, "run_asset_demo", run)
     parts = [tmp_path / "a", tmp_path / "b"]
     for seed, part in zip((7, 8), parts, strict=True):
-        flags = ["--reuse-model"] if seed == 7 else []
+        flags = ["--reuse-model", "--order", "model-seed"] if seed == 7 else []
         batch(part, "--case", "one", "--seeds", str(seed), "--render-cache-mib", str(seed), *flags)
+    # Older manifests implicitly used plan order.
+    legacy = parts[1] / "manifest.json"
+    contents = json.loads(legacy.read_text())
+    del contents["run_orders"]
+    legacy.write_text(json.dumps(contents))
     joined = tmp_path / "joined"
     monkeypatch.setattr(sys, "argv", ["merge", *map(str, parts), "--output", str(joined)])
     merge_benchmarks.main()
+    assert json.loads((joined / "manifest.json").read_text())["run_orders"] == ["model-seed", "plan"]
     saved = {p: p.read_bytes() for p in (joined / "runs").glob("*.json")}
     assert len(saved) == 2
     batch(joined, "--resume")
