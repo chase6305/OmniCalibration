@@ -1,25 +1,72 @@
 # Exact ICP replay
 
-The [robust replay](../scripts/benchmark_replay.py) fits saved synthetic
-observations. It measures model loading, index construction, fitting and report
-construction. Rendering, pre-call garbage collection and writing the report
-are outside the timed region. The estimator reads observations and leaves
-synthetic truth unloaded.
+On the three synthetic Marvin datasets, robust calibration took **1.03–1.46 s**
+with the native triangle index. The same calls took **12.94–23.43 s** on
+[main at `3c15945`](https://github.com/chase6305/OmniCalibration/commit/3c159456b2aec0d8df4ccceab75dbb0187ed8d3b).
+The [measurement record](results/icp_acceleration.json) includes individual
+replay times, build and input hashes, and the regression results.
 
-The first [R-tree measurements](results/icp_search.json) cover
-[revision `e727f8d`](https://github.com/chase6305/OmniCalibration/commit/e727f8d60719f6d19333a6a452d315efc1485dc5).
-The current implementation includes a separate optional native search path,
-a revised R-tree fallback and an uncached rendering benchmark.
+| Arm | Observed points in eight frames | Main | Native | Speedup |
+|---|---:|---:|---:|---:|
+| Left | 9,970 | 23.435 s | 1.461 s | 16.04× |
+| Right | 9,897 | 16.209 s | 1.026 s | 15.80× |
+| Dual | 13,169 | 12.941 s | 1.063 s | 12.18× |
 
-The two implementations ran on one logical CPU, alternating order across
-six pairs per mode. These are medians of full replay calls. The candidate
-used the native hierarchy. Each pair agreed on all non-timing report fields.
+Each cell reports a median over six [paired replays](../scripts/benchmark_replay.py)
+with alternating order on one logical CPU of a shared Ryzen 9 9950X. The
+build used Python 3.10.0 and g++ 11.4.0. Timings include model loading,
+index construction, fitting and report construction. Rendering, pre-call
+garbage collection and writing the report are outside the timed region.
+The estimator reads saved observations and leaves synthetic truth unloaded.
 
-| Arm | First R-tree revision | Current | Speedup |
-|---|---:|---:|---:|
-| Left | 5.44 s | 1.51 s | 3.61× |
-| Right | 4.29 s | 1.02 s | 4.19× |
-| Dual | 3.85 s | 1.07 s | 3.60× |
+## R-tree fallback and first revision
+
+We forced the R-tree backend and measured four alternating pairs per arm
+against the same main revision. This is the path used when compilation
+is unavailable.
+
+| Arm | Main → current R-tree | Speedup |
+|---|---:|---:|
+| Left | 23.842 → 4.206 s | 5.67× |
+| Right | 16.600 → 3.395 s | 4.89× |
+| Dual | 13.496 → 3.133 s | 4.31× |
+
+We also compared each backend directly with the [first R-tree revision](results/icp_search.json)
+(`e727f8d`). The native comparison used six alternating pairs per arm and
+the forced R-tree comparison used four. Each comparison has its own
+reference median. All **60 replay pairs** across the four comparisons
+matched on every non-timing field.
+
+| Arm | First → native | Speedup | First → current R-tree | Speedup |
+|---|---:|---:|---:|---:|
+| Left | 5.444 → 1.510 s | 3.61× | 5.521 → 4.277 s | 1.29× |
+| Right | 4.290 → 1.023 s | 4.19× | 4.237 → 3.408 s | 1.24× |
+| Dual | 3.847 → 1.068 s | 3.60× | 3.889 → 3.166 s | 1.23× |
+
+## Memory and rendering
+
+In [three consecutive left-arm replays](../scripts/benchmark_lifetime.py)
+per process, whole-process peak RSS went from 343.74 to 229.23 MiB with
+default garbage collection. Collecting before every call gave 268.67 and
+200.52 MiB, respectively. Each of the four combinations ran in its own
+worker. All 12 reports agreed after removing timings.
+
+For an isolated [40,000-point query](../scripts/benchmark_proximity.py)
+against 1,280 triangles with no distance limit, peak RSS dropped from
+113.37 to 80.73 MiB with native search. In a separate R-tree comparison
+it dropped from 112.79 to 91.79 MiB. All four output digests matched.
+
+[Uncached rendering](../scripts/benchmark_render.py) used four alternating
+pairs of fresh processes per arm. Each process rendered eight 160 × 120
+frames with Embree. Times are medians of the eight-frame totals, excluding
+loading. RSS is the median whole-process peak, including loading. Link
+names, IDs, depth and camera normals matched across all 24 poses.
+
+| Arm | Main | Current | Speedup | Main → current peak RSS |
+|---|---:|---:|---:|---:|
+| Left | 2.238 s | 1.446 s | 1.55× | 403.56 → 220.79 MiB |
+| Right | 2.218 s | 1.452 s | 1.53× | 403.94 → 221.14 MiB |
+| Dual | 3.668 s | 2.351 s | 1.56× | 570.98 → 310.15 MiB |
 
 ## Select the search backend
 
@@ -119,14 +166,15 @@ need additional memory.
 ## Regression coverage
 
 The [14-scenario plan](../configs/benchmark_throughput.json) uses seeds
-22001–22004. The existing main batch and a fresh run of all 56 cases passed
-independent audits. The two batches had matching configurations, environment
-and 20 asset files. The candidate ran in one process with a 128 MiB render
-cache. It recorded 224 hits, 144 misses and 99,532,800 retained pixel bytes.
+22001–22004. We compared the archived main batch with two fresh batches
+of 56 cases each, one per search backend. All three passed independent
+audits with matching configurations, environment and 20 asset files.
+Each candidate batch ran in a single process with a 128 MiB render cache
+and recorded 224 hits, 144 misses and 99,532,800 retained pixel bytes.
 
-The comparison found no exceptions and no differing data after excluding
-the source fingerprint, elapsed time and rendering time. This includes
-solver histories, diagnostics and proposals. Both versions accepted 52
+All three pairwise comparisons found zero exceptions and zero differences
+after excluding the source fingerprint, elapsed time and rendering time.
+Solver histories, diagnostics and proposals matched. Each batch accepted 52
 trials and rejected all four unanchored left-arm trials for rank deficiency.
 The accepted dual-arm quadratic-noise trial with seed 22003 still reached
 **0.13039°** maximum joint error, above the 0.1° reference. These synthetic
@@ -138,7 +186,12 @@ depth preview PNG matched byte for byte. The [cold-search test](../tests/test_tr
 also compares a complete joint, camera and scale fit against fresh searches
 at the original gate without requiring robot assets.
 
-The locked environment passed **194 tests**. The same 116 focused tests
+The locked environment passed 194 tests at the numerical revision and
+**198 tests** after the benchmark resume fix. We merged two shards containing
+55 records. Resuming computed just the missing case, and a second resume
+reused all 56. A switch to the other backend was rejected before writing.
+
+At the numerical revision, 116 focused tests
 passed with Rtree 1.3.0, with NumPy 2.2.6, and with Python 3.12.14 and
 NumPy 2.5.5. In a core-only environment 110 tests passed and 82 skipped.
 The optional extension was also checked in wheel, editable and compiler-free
@@ -170,10 +223,10 @@ for mode in left right dual; do
   for ref in "$base" "$first"; do
     "${runner[@]}" scripts/benchmark_replay.py --baseline-ref "$ref" \
       "${inputs[@]}" --mode "$mode" --repeats 6 --output "$run/${ref}_$mode.json"
+    OMNICALIB_DISABLE_NATIVE=1 "${runner[@]}" scripts/benchmark_replay.py \
+      --baseline-ref "$ref" "${inputs[@]}" --mode "$mode" --repeats 4 \
+      --output "$run/rtree_${ref}_$mode.json"
   done
-  OMNICALIB_DISABLE_NATIVE=1 "${runner[@]}" scripts/benchmark_replay.py \
-    --baseline-ref "$first" "${inputs[@]}" --mode "$mode" --repeats 4 \
-    --output "$run/rtree_$mode.json"
   "${runner[@]}" scripts/benchmark_render.py --baseline-ref "$base" \
     "${inputs[@]}" --mode "$mode" --repeats 4 --output "$run/render_$mode.json"
 done
@@ -210,11 +263,15 @@ with open("configs/benchmark_throughput.json") as file:
   "${batch[@]}" --summarize-only
   "${runner[@]}" "$run/base/scripts/audit_results.py" "$run/before"
 )
-"${runner[@]}" scripts/benchmark.py --plan configs/benchmark_throughput.json \
-  --asset-root "$assets" --output "$run/after" --render-cache-mib 128
-"${runner[@]}" scripts/audit_results.py "$run/after"
-"${runner[@]}" scripts/compare_benchmarks.py "$run/before" "$run/after" \
-  --output "$run/comparison.json"
+for disable in 0 1; do
+  after="$run/after_$disable"
+  OMNICALIB_DISABLE_NATIVE="$disable" "${runner[@]}" scripts/benchmark.py \
+    --plan configs/benchmark_throughput.json --asset-root "$assets" \
+    --output "$after" --render-cache-mib 128
+  "${runner[@]}" scripts/audit_results.py "$after"
+  "${runner[@]}" scripts/compare_benchmarks.py "$run/before" "$after" \
+    --output "$run/comparison_$disable.json"
+done
 ```
 
 See the [development guide](DEVELOPMENT.md#preserve-experiment-provenance)

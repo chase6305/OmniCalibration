@@ -4,7 +4,8 @@
 
 | 目的 | 计划 | 规模 | 结果目录（相对仓库） |
 |---|---|---:|---|
-| [精确 ICP 搜索与渲染回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 56 | `outputs/refine_20261215/candidate56` |
+| [精确 ICP 双后端回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 每个后端 56 | `outputs/refine_20261215/{candidate56,fallback56}` |
+| [交替回放和无缓存渲染](results/icp_acceleration.json) | `scripts/benchmark_{replay,render}.py` | 回放 60 对，渲染 12 对 | `outputs/refine_20261215` |
 | [首轮 R 树版本交替回放计时](results/icp_search.json) | `scripts/benchmark_replay.py` | 18 对 | `outputs/replay_20261215` |
 | v0.3.2 预算与异常后续验证 | `configs/benchmark_budget_v032.json` | 64 | `outputs/budget_v032_complete` |
 | v0.3.1 续算独立验证 | `configs/benchmark_continuation_final_v031.json` | 28 | `outputs/continuation_final_complete` |
@@ -22,7 +23,7 @@
 | 独立右臂、已知/未知相机 | `configs/benchmark_round2_standalone_right.json` | 40 | `outputs/round2/right_standalone_complete` |
 | 较大相机初值压力开发 | `configs/benchmark_round2_initialization.json` | 12 条记录 | `outputs/round2/initialization_development` |
 
-表中的规模表示计划的唯一 `(场景, seed)` 数，含不接受结果和异常。大初值开发有 10 次返回估计、2 次在单例运行超过 20 分钟后停止；停止记录不是成功完成的估计。两个 30mm/3° 案例随后使用冻结 v0.3.0 单独重放，见 `outputs/round2/initial_v030_30mm`，不能将其替换到旧版开发统计中。
+计时行列出成对测量次数，其余规模表示计划的唯一 `(场景, seed)` 数，含不接受结果和异常。大初值开发有 10 次返回估计、2 次在单例运行超过 20 分钟后停止；停止记录不是成功完成的估计。两个 30mm/3° 案例随后使用冻结 v0.3.0 单独重放，见 `outputs/round2/initial_v030_30mm`，不能将其替换到旧版开发统计中。
 
 ## 运行与审计
 
