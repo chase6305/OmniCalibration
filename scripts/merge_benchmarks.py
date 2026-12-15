@@ -11,10 +11,10 @@ from pathlib import Path
 from omnicalib.reporting import write_json
 
 if __package__:
-    from .benchmark import BatchSummary
+    from .benchmark import CheckpointSamples, check_run_keys
     from .compare_benchmarks import loads_strict
 else:
-    from benchmark import BatchSummary
+    from benchmark import CheckpointSamples, check_run_keys
     from compare_benchmarks import loads_strict
 
 
@@ -73,6 +73,7 @@ def main():
         for name, value in first.get("input_configs", {}).items()
     }
     for manifest in manifests:
+        check_run_keys(manifest["plan"], manifest["seeds"])
         got = {
             name: (value["sha256"], value["urdf_sha256"])
             for name, value in manifest.get("input_configs", {}).items()
@@ -82,7 +83,7 @@ def main():
     seeds = sorted({seed for manifest in manifests for seed in manifest["seeds"]})
     cases = {case["id"] for case in first["plan"]["cases"]}
     settings = {}
-    summary = BatchSummary()
+    samples = CheckpointSamples(first["plan"], seeds)
     duplicates = 0
     for directory in args.directories:
         for path in sorted((directory / "runs").glob("*.json")):
@@ -100,7 +101,7 @@ def main():
                     raise SystemExit("Duplicate experiment has different settings")
                 continue
             settings[key] = row["settings"]
-            summary.add(row)
+            samples.add(row)
             target = args.output / "runs" / f"{key[0]}__seed_{key[1]}.json"
             _publish_checkpoint(target, row, content)
     snapshot = args.output / "source_snapshots" / fingerprint
@@ -125,6 +126,7 @@ def main():
     for value in manifest.get("input_configs", {}).values():
         value["snapshot"] = str(snapshot / "input_configs" / f"{value['sha256']}.json")
     total = len(seeds) * len(cases)
+    summary = samples.summarize()
     write_json(args.output / "manifest.json", manifest)
     write_json(
         args.output / "summary.json",

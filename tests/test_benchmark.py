@@ -106,7 +106,8 @@ def test_model_seed_order_respects_anchors_postures_and_seed_order():
     assert plan == original
 
 
-def test_grouped_batch_keeps_checkpoint_keys_and_plan_summary_order(tmp_path, monkeypatch):
+@pytest.fixture
+def ordered_batch(tmp_path, monkeypatch):
     urdf = tmp_path / "robot.urdf"
     urdf.write_text("<robot/>")
     config = tmp_path / "model.json"
@@ -129,6 +130,8 @@ def test_grouped_batch_keeps_checkpoint_keys_and_plan_summary_order(tmp_path, mo
             "success": True,
             "icp_converged": True,
             "max_joint_error_deg": seed / 100 + noise_m,
+            # The mean exposes any change in the summation order.
+            "depth_scale_error_ppm": {3: 1e16, 1: -1e16, 2: 1.0}[seed],
             "joint_error_deg": [seed / 100 + noise_m],
             "proposal": {"parameters": [{"decision": "propose"}]},
         }
@@ -142,6 +145,11 @@ def test_grouped_batch_keeps_checkpoint_keys_and_plan_summary_order(tmp_path, mo
         benchmark.main()
         return json.loads((output / "summary.json").read_text())
 
+    return batch, calls
+
+
+def test_grouped_batch_keeps_checkpoint_keys_and_plan_summary_order(tmp_path, ordered_batch):
+    batch, calls = ordered_batch
     baseline, grouped = tmp_path / "baseline", tmp_path / "grouped"
     reference = batch(baseline)
     calls.clear()
@@ -159,6 +167,59 @@ def test_grouped_batch_keeps_checkpoint_keys_and_plan_summary_order(tmp_path, mo
     assert calls == [(1, 0.2, True)]
     assert resumed["groups"] == reference["groups"]
     assert resumed["run_orders"] == ["model-seed", "plan"]
+
+
+def test_summary_follows_manifest_instead_of_file_order(tmp_path, monkeypatch, ordered_batch):
+    batch, calls = ordered_batch
+    grouped = tmp_path / "grouped"
+    result = batch(grouped, "--order", "model-seed")
+    calls.clear()
+    assert result["groups"]["base"]["depth_scale_error_ppm"]["mean"] == 1 / 3
+    paths = sorted((grouped / "runs").glob("*.json"))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", lambda *args: iter(paths))
+        restored = batch(grouped, "--summarize-only")
+    assert restored == result
+    assert list(restored["groups"]) == list(result["groups"])
+    duplicate = grouped / "runs" / "duplicate.json"
+    duplicate.write_bytes(paths[0].read_bytes())
+    with pytest.raises(SystemExit, match="duplicate checkpoint"):
+        batch(grouped, "--summarize-only")
+    assert json.loads((grouped / "summary.json").read_text()) == result
+    assert not calls
+
+
+def test_merged_summary_follows_the_merged_seed_order(tmp_path, monkeypatch, ordered_batch):
+    batch, _ = ordered_batch
+    # Merging sorts the union of seeds. Directory and filename order should
+    # not affect the result of reducing that manifest.
+    first, second, joined = tmp_path / "a", tmp_path / "b", tmp_path / "joined"
+    batch(first, "--seeds", "3")
+    batch(second, "--seeds", "1", "2")
+    monkeypatch.setattr(sys, "argv", ["merge", str(first), str(second), "--output", str(joined)])
+    merge_benchmarks.main()
+    merged = json.loads((joined / "summary.json").read_text())
+    assert merged["seeds"] == [1, 2, 3]
+    assert merged["groups"]["base"]["depth_scale_error_ppm"]["mean"] == 0
+    assert list(merged["groups"]) == ["base", "unanchored", "noisy"]
+    assert batch(joined, "--summarize-only") == merged
+
+
+@pytest.mark.parametrize("duplicate", ["case", "seed"])
+def test_duplicate_keys_fail_before_writing_a_batch(tmp_path, ordered_batch, duplicate):
+    batch, calls = ordered_batch
+    plan = tmp_path / "plan.json"
+    flags = []
+    if duplicate == "case":
+        document = json.loads(plan.read_text())
+        document["cases"][1]["id"] = "base"
+        plan.write_text(json.dumps(document))
+    else:
+        flags = ["--seeds", "1", "2", "1"]
+    output = tmp_path / "invalid"
+    with pytest.raises(SystemExit, match="Duplicate case IDs or seeds"):
+        batch(output, *flags)
+    assert not output.exists() and not calls
 
 
 def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monkeypatch, tmp_path):
@@ -409,16 +470,17 @@ def test_merge_reuses_verified_bytes_and_normalizes_legacy_json(tmp_path, monkey
     (runs / "two.json").write_text(
         legacy + ', "extra": [NaN, -Infinity, 1e999], "key": 1, "key": 2}'
     )
-    add = benchmark.BatchSummary.add
+    add = benchmark.CheckpointSamples.add
 
     def replace_after_validation(summary, record):
         add(summary, record)
         if record["seed"] == 7:
             first.write_text("{}")
 
-    monkeypatch.setattr(benchmark.BatchSummary, "add", replace_after_validation)
+    monkeypatch.setattr(benchmark.CheckpointSamples, "add", replace_after_validation)
     monkeypatch.setattr(sys, "argv", ["merge", str(source), "--output", str(target)])
     merge_benchmarks.main()
+    assert first.read_text() == "{}"
     assert (target / "runs/arm__seed_7.json").read_bytes() == original
     normalized = (target / "runs/arm__seed_8.json").read_text()
     assert merge_benchmarks.loads_strict(normalized) == {

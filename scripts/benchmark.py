@@ -40,6 +40,13 @@ def _case_settings(plan, case):
     return {**plan.get("defaults", {}), **case.get("settings", {})}
 
 
+def check_run_keys(plan, seeds):
+    """Every trial must have a distinct checkpoint even before the first fit."""
+    cases = plan["cases"]
+    if len({case["id"] for case in cases}) != len(cases) or len(set(seeds)) != len(seeds):
+        raise SystemExit("Duplicate case IDs or seeds in benchmark")
+
+
 def _trials(plan, cases, seeds, order):
     """Keep each case's seed order while optionally shortening the gap between views."""
     if order == "plan":
@@ -250,6 +257,30 @@ class BatchSummary:
         return {name: self._groups[name].snapshot() for name in names if name in self._groups}
 
 
+class CheckpointSamples:
+    """Reduce unordered checkpoints in manifest order, just like a fresh batch."""
+
+    def __init__(self, plan, seeds):
+        self._cases = {case["id"]: {} for case in plan["cases"]}
+        self._order = {seed: index for index, seed in enumerate(seeds)}
+
+    def add(self, record):
+        case, seed = record["case"], record["seed"]
+        samples = self._cases.get(case)
+        if samples is None or seed not in self._order or seed in samples:
+            raise ValueError(f"Unexpected or duplicate checkpoint {(case, seed)}")
+        samples[seed] = _CaseSummary.sample(record)
+
+    def summarize(self):
+        # Even last-bit differences in sums depend on the order of inputs.
+        # Sort just the available seeds, keeping partial batches sparse.
+        summary = BatchSummary()
+        for case, samples in self._cases.items():
+            for seed in sorted(samples, key=self._order.__getitem__):
+                summary.add_sample(case, samples[seed])
+        return summary
+
+
 def summarize(records):
     summary = BatchSummary()
     for row in records:
@@ -287,13 +318,18 @@ def main():
     if args.render_cache_mib < 0:
         parser.error("--render-cache-mib must be nonnegative")
     root = Path(__file__).resolve().parents[1]
-    summary = BatchSummary()
     if args.summarize_only:
         manifest = json.loads((args.output / "manifest.json").read_text())
+        check_run_keys(manifest["plan"], manifest["seeds"])
+        samples = CheckpointSamples(manifest["plan"], manifest["seeds"])
         for path in (args.output / "runs").glob("*.json"):
             row = json.loads(path.read_text())
             if row.get("source_sha256") == manifest["source_sha256"]:
-                summary.add(row)
+                try:
+                    samples.add(row)
+                except ValueError as error:
+                    raise SystemExit(str(error)) from None
+        summary = samples.summarize()
         write_json(
             args.output / "summary.json",
             {
@@ -305,10 +341,12 @@ def main():
         )
         print(f"Summary: {args.output / 'summary.json'}")
         return
+    summary = BatchSummary()
     plan = json.loads(args.plan.read_text())
     cache = RenderCache(args.render_cache_mib * 1024**2) if args.render_cache_mib else None
     model_cache = ModelCache() if args.reuse_model else None
     seeds = plan["seeds"] if args.seeds is None else args.seeds
+    check_run_keys(plan, seeds)
     fingerprint = source_fingerprint(root)
     manifest = {
         "source_sha256": fingerprint,
