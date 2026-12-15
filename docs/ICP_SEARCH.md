@@ -187,15 +187,29 @@ also compares a complete joint, camera and scale fit against fresh searches
 at the original gate without requiring robot assets.
 
 The locked environment passed 194 tests at the numerical revision and
-**198 tests** after the benchmark resume fix. We merged two shards containing
-55 records. Resuming computed just the missing case, and a second resume
-reused all 56. A switch to the other backend was rejected before writing.
+**203 tests** after the benchmark script updates. Trimesh 4.4.0 passed 69
+focused tests. At the numerical revision, 116 focused tests passed with
+Rtree 1.3.0, with NumPy 2.2.6, and with Python 3.12.14 and NumPy 2.5.5.
+In a core-only environment 110 tests passed and 82 skipped. We also checked
+wheel, editable and compiler-free installations.
 
-At the numerical revision, 116 focused tests
-passed with Rtree 1.3.0, with NumPy 2.2.6, and with Python 3.12.14 and
-NumPy 2.5.5. In a core-only environment 110 tests passed and 82 skipped.
-The optional extension was also checked in wheel, editable and compiler-free
-installations.
+## Batch statistics and resume
+
+We merged two shards containing 55 records. Resuming computed just the
+missing case, and a second resume reused all 56. A switch to the other
+backend was rejected before writing. Merging shards with different
+dependency versions also stops before any writes.
+
+The [benchmark runner](../scripts/benchmark.py) retains the numeric samples
+needed for each statistic and recalculates only changed cases. We replayed
+the 400 archived [v0.3.0 trials](../configs/benchmark_final.json) in filename
+order, reading each JSON file and serializing the cumulative group statistics
+with sorted keys. All 400 intermediate summaries matched the previous runner
+(`0654c5a`). Across four alternating pairs of fresh processes, median time
+fell from 2.631 to 0.323 s and median peak RSS from 114.92 to 68.55 MiB.
+These figures exclude fitting and checkpoint writes. The command-line
+summary and merge results also matched across four batches totaling 732
+records, including a duplicate of every record in the merge inputs.
 
 ## Reproduce the measurements
 

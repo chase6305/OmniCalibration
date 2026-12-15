@@ -35,6 +35,7 @@
     "extension_source_sha256": "67982ee2e7682596b4aff577aa2986cbfb2da7931307e1c5c8d540dd9f152067",
     "build_script_sha256": "8bf8101bdf1c13ee1ac71295ff951f3c5a6df8f617fd2fafc5ae578ebadf8545"
   },
+  "summary_runner_commit": "3c97387415985fe75a0b1c452792a0169881d91c",
   "checkpoint_runner_commit": "0654c5abcc75e9cd43770c3ef79bf4cbf0c85fe5",
   "regression": {
     "plan": "configs/benchmark_throughput.json",
@@ -177,7 +178,22 @@
         "numpy": "2.5.5",
         "rtree": "1.4.1"
       }
-    ]
+    ],
+    "locked_after_streaming_summary": {
+      "passed": 203
+    },
+    "trimesh_4_4_focused": {
+      "passed": 69
+    },
+    "summary_focused_after_change": {
+      "passed_per_environment": 34,
+      "environments": [
+        "Rtree 1.3.0",
+        "NumPy 2.2.6",
+        "Python 3.12.14 and NumPy 2.5.5",
+        "core only"
+      ]
+    }
   },
   "checkpoint_resume": {
     "merged_shards": 2,
@@ -615,5 +631,48 @@
         "live_meshes_after_final_collection": 0
       }
     }
+  },
+  "batch_statistics": {
+    "plan": "configs/benchmark_final.json",
+    "trials": 400,
+    "summary": {
+      "pairs": 4,
+      "sha256": "c30905ac2d11c528f920b67347d08f050cdc4ed84e991a2a3401cb1eb7549294",
+      "seconds": {
+        "baseline": [0.12463028798811138, 0.12338271783664823, 0.12314296490512788, 0.12308086710982025],
+        "optimized": [0.09909397200681269, 0.0993490950204432, 0.1009157879743725, 0.1004883588757366]
+      },
+      "peak_mib": {
+        "baseline": [114.55078125, 114.79296875, 114.546875, 114.8046875],
+        "optimized": [68.05859375, 68.05078125, 67.8046875, 68.0546875]
+      },
+      "snapshots_per_process": 1
+    },
+    "live": {
+      "pairs": 4,
+      "sha256": "297aab6c31528aea3a2eae4713ba1a19d69f21e79e5cc12d61d20c960f28b363",
+      "seconds": {
+        "baseline": [2.662496614968404, 2.5902540560346097, 2.9853365500457585, 2.600110749946907],
+        "optimized": [0.32554090092889965, 0.31405737320892513, 0.32090555503964424, 0.4070516899228096]
+      },
+      "peak_mib": {
+        "baseline": [115.04296875, 114.796875, 115.05078125, 114.55078125],
+        "optimized": [68.5546875, 68.55078125, 68.55078125, 68.3046875]
+      },
+      "snapshots_per_process": 400
+    },
+    "comparison": "checkpoint_runner_commit vs summary_runner_commit",
+    "scope": "Read historical JSON records in filename order and serialize sorted group statistics, excluding calibration and disk writes.",
+    "cli_records_verified": {
+      "final_v030": 400,
+      "final_v023": 220,
+      "candidate56": 56,
+      "fallback56": 56
+    },
+    "cli_checks": [
+      "summarize-only",
+      "merge with duplicate records",
+      "input hashes unchanged"
+    ]
   }
 }
