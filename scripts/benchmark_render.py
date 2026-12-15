@@ -71,7 +71,12 @@ print(json.dumps(measure(*map(Path, sys.argv[2:]))))
 
 
 def main():
-    from omnicalib.reporting import environment_versions, source_fingerprint, write_json
+    from omnicalib.reporting import (
+        environment_versions,
+        file_sha256,
+        source_fingerprint,
+        write_json,
+    )
 
     if __package__:
         from .benchmark_proximity import _isolated_python, baseline_module, execution_policy
@@ -98,7 +103,7 @@ def main():
     if config.read_bytes() != original:
         parser.error("The two robot configurations must be identical")
     dataset = (args.datasets / f"marvin_{args.mode}.npz").resolve()
-    dataset_hash = hashlib.sha256(dataset.read_bytes()).hexdigest()
+    dataset_hash = file_sha256(dataset)
     candidate_hash = source_fingerprint(root / "omnicalib")
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
@@ -128,7 +133,7 @@ def main():
         raise RuntimeError("Numerical source changed during the measurement")
     if (
         config.read_bytes() != original
-        or hashlib.sha256(dataset.read_bytes()).hexdigest() != dataset_hash
+        or file_sha256(dataset) != dataset_hash
     ):
         raise RuntimeError("Renderer inputs changed during the measurement")
     seconds = {

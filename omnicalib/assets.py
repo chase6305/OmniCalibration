@@ -1,6 +1,5 @@
 """Read existing robot assets without copying or changing the source directory."""
 
-import hashlib
 import json
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
@@ -11,7 +10,7 @@ from scipy.spatial.transform import Rotation
 
 from .geometry import inverse, pose, rotation_error_deg, se3_exp, so3_exp, transform_points
 from .kinematics import Robot
-from .reporting import environment_versions
+from .reporting import environment_versions, file_sha256
 from .upper import DepthFrame, Surface, calibrate_upper, model_cloud
 
 
@@ -53,7 +52,7 @@ def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometr
                 {
                     "link": link,
                     "path": str(path),
-                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "sha256": file_sha256(path),
                 }
             )
         if not meshes:
@@ -541,7 +540,7 @@ def run_asset_demo(
         if rendered
         else "isotropic camera point perturbation",
         "urdf": str(urdf),
-        "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
+        "urdf_sha256": file_sha256(urdf),
         "mesh_sources": sources,
         "joint_names": robot.active_names,
         "injected_offsets_deg": np.rad2deg(truth).tolist(),
@@ -677,9 +676,9 @@ def calibrate_dataset(
         "environment": environment_versions(),
         "synthetic": synthetic,
         "dataset": str(Path(dataset_path).resolve()),
-        "dataset_sha256": hashlib.sha256(Path(dataset_path).read_bytes()).hexdigest(),
+        "dataset_sha256": file_sha256(dataset_path),
         "urdf": str(urdf),
-        "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
+        "urdf_sha256": file_sha256(urdf),
         "mesh_sources": sources,
         "matching": matching,
         "solver_options": {} if solver_options is None else solver_options,

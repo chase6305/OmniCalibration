@@ -1,10 +1,24 @@
 import hashlib
+import io
 import json
 
 import numpy as np
 import pytest
 
-from omnicalib.reporting import source_fingerprint, write_json
+from omnicalib.reporting import file_sha256, source_fingerprint, stream_sha256, write_json
+
+
+def test_inputs_are_hashed_in_bounded_chunks_including_an_empty_or_short_final_read(tmp_path):
+    class SizedReads(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 1024**2
+            return super().read(size)
+
+    path = tmp_path / "observations.npz"
+    for data in (b"", b"abc" * 771237):
+        path.write_bytes(data)
+        expected = hashlib.sha256(data).hexdigest()
+        assert file_sha256(path) == stream_sha256(SizedReads(data)) == expected
 
 
 def test_numerical_source_includes_native_code_and_preserves_older_hashes(tmp_path):

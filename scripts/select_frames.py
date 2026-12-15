@@ -2,7 +2,6 @@
 """Select observed frames for offline calibration without reading stored truth."""
 
 import argparse
-import hashlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,7 +10,7 @@ import numpy as np
 from omnicalib.assets import load_asset_config, sample_urdf_surfaces
 from omnicalib.dataset import load_dataset, save_dataset
 from omnicalib.excitation import select_frames
-from omnicalib.reporting import json_safe, write_json
+from omnicalib.reporting import file_sha256, json_safe, write_json
 from omnicalib.upper import DepthFrame
 
 
@@ -41,7 +40,7 @@ def select_dataset(
         "strategy": strategy,
         "candidate_frames": len(frames),
         "truth_used": False,
-        "source_sha256": hashlib.sha256(Path(input_path).read_bytes()).hexdigest(),
+        "source_sha256": file_sha256(input_path),
     }
     if strategy == "information":
         surfaces, _ = sample_urdf_surfaces(

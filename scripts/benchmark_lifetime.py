@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from omnicalib.reporting import environment_versions, write_json
+from omnicalib.reporting import environment_versions, file_sha256, write_json
 
 if __package__:
     from .benchmark_proximity import (
@@ -106,7 +106,7 @@ def main():
         parser.error("Lifetime comparison requires identical robot configurations")
     dataset = (args.datasets / f"marvin_{args.mode}.npz").resolve()
     inputs = {"config_sha256": hashlib.sha256(config_bytes).hexdigest(),
-              "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest()}
+              "dataset_sha256": file_sha256(dataset)}
     fingerprint = source_fingerprint(root / "omnicalib")
     policy = execution_policy()
     environment = os.environ.copy()
@@ -119,7 +119,7 @@ def main():
             "candidate_source_sha256": fingerprint, **inputs, "mode": args.mode,
             "repeats": args.repeats, "environment": environment_versions(),
             "execution_policy": policy,
-            "benchmark_script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "benchmark_script_sha256": file_sha256(__file__),
             "method": "Four independent workers from a lightweight launcher; raw reports retained until after memory snapshots; explicit full collection initially in every worker; optional full collection before each API call",
         }
         directory = _replay_artifacts(args.output, manifest)
@@ -139,7 +139,7 @@ def main():
                 print(f"Completed {label}", flush=True)
     if source_fingerprint(root / "omnicalib") != fingerprint:
         raise RuntimeError("Numerical source changed during lifetime measurement")
-    if config.read_bytes() != config_bytes or hashlib.sha256(dataset.read_bytes()).hexdigest() != inputs["dataset_sha256"]:
+    if config.read_bytes() != config_bytes or file_sha256(dataset) != inputs["dataset_sha256"]:
         raise RuntimeError("Lifetime inputs changed during measurement")
     hashes = {value for row in measurements.values() for value in row["normalized_report_hashes"]}
     report = {**manifest, "measurements": measurements, "exact_non_timing_reports": len(hashes) == 1,

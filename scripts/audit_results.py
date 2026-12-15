@@ -2,13 +2,12 @@
 """Check provenance, artifact consistency, and acceptance invariants of a batch."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 
-from omnicalib.reporting import source_fingerprint, write_json
+from omnicalib.reporting import file_sha256, source_fingerprint, write_json
 
 
 def read_json(path):
@@ -51,7 +50,7 @@ def main():
     current_hash = source_fingerprint(Path(__file__).resolve().parents[1] / "omnicalib")
     for config in manifest["input_configs"].values():
         frozen = snapshot / "input_configs" / f"{config['sha256']}.json"
-        assert hashlib.sha256(frozen.read_bytes()).hexdigest() == config["sha256"], (
+        assert file_sha256(frozen) == config["sha256"], (
             "Frozen configuration digest mismatch"
         )
     cases = {c["id"]: c for c in manifest["plan"]["cases"]}
@@ -139,7 +138,7 @@ def main():
         actual = Path(filename)
         if args.asset_root:
             actual = args.asset_root.resolve() / actual.relative_to(next(iter(original_roots)))
-        assert hashlib.sha256(actual.read_bytes()).hexdigest() == digest, (
+        assert file_sha256(actual) == digest, (
             f"Current asset differs: {filename}"
         )
     result = {

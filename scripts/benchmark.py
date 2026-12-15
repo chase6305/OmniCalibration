@@ -23,8 +23,8 @@ import numpy as np
 from omnicalib.assets import run_asset_demo
 from omnicalib.proximity import triangle_backend
 from omnicalib.render import DepthNoise, RenderCache
+from omnicalib.reporting import file_sha256, write_json
 from omnicalib.reporting import source_fingerprint as package_fingerprint
-from omnicalib.reporting import write_json
 
 # Load numerical modules before recording a source snapshot. Later edits to
 # working files do not alter this benchmark process's imported implementation.
@@ -52,7 +52,7 @@ def verify_resume_inputs(
             raise ValueError(f"Resume {name} differs; use a new output directory")
     for name, recorded in previous["input_configs"].items():
         path = (root / name).resolve()
-        if hashlib.sha256(path.read_bytes()).hexdigest() != recorded["sha256"]:
+        if file_sha256(path) != recorded["sha256"]:
             raise ValueError("Resume config differs; use a new output directory")
         config = json.loads(path.read_text())
         base = (
@@ -62,10 +62,7 @@ def verify_resume_inputs(
         )
         if base != Path(recorded["asset_root"]).resolve():
             raise ValueError("Resume asset location differs; use a new output directory")
-        if (
-            hashlib.sha256((base / config["urdf"]).read_bytes()).hexdigest()
-            != recorded["urdf_sha256"]
-        ):
+        if file_sha256(base / config["urdf"]) != recorded["urdf_sha256"]:
             raise ValueError("Resume URDF differs; use a new output directory")
     checked = set()
     for path in (directory / "runs").glob("*.json"):
@@ -75,7 +72,7 @@ def verify_resume_inputs(
         for mesh in row.get("result", {}).get("mesh_sources", []):
             key = mesh["path"], mesh["sha256"]
             if key not in checked:
-                if hashlib.sha256(Path(mesh["path"]).read_bytes()).hexdigest() != mesh["sha256"]:
+                if file_sha256(mesh["path"]) != mesh["sha256"]:
                     raise ValueError("Resume mesh differs; use a new output directory")
                 checked.add(key)
 
@@ -265,7 +262,7 @@ def main():
             "snapshot": str(destination),
             "sha256": config_hash,
             "asset_root": str(asset_root),
-            "urdf_sha256": hashlib.sha256((asset_root / config["urdf"]).read_bytes()).hexdigest(),
+            "urdf_sha256": file_sha256(asset_root / config["urdf"]),
         }
     manifest["input_configs"] = input_configs
     write_json(args.output / "manifest.json", manifest)

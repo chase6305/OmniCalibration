@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import median
 
 from omnicalib import assets
-from omnicalib.reporting import environment_versions, write_json
+from omnicalib.reporting import environment_versions, file_sha256, write_json
 
 if __package__:
     from .benchmark_proximity import baseline_module, execution_policy, source_fingerprint
@@ -53,7 +53,7 @@ def main():
     if config_bytes != original_config:
         parser.error("Replay requires identical baseline/current robot configuration")
     dataset = (args.datasets / f"marvin_{args.mode}.npz").resolve()
-    dataset_hash = hashlib.sha256(dataset.read_bytes()).hexdigest()
+    dataset_hash = file_sha256(dataset)
     fingerprint = source_fingerprint(root / "omnicalib")
     options = {"trim_start_iteration": 2, "uncertainty_step_fraction": 0.05, "step_relaxation": 0.5}
     timings = {"baseline": [], "optimized": []}
@@ -100,7 +100,7 @@ def main():
                 raise SystemExit("Replay outputs differ; full reports retained for inspection")
     if source_fingerprint(root / "omnicalib") != fingerprint:
         raise RuntimeError("Numerical source changed during benchmark")
-    if hashlib.sha256(dataset.read_bytes()).hexdigest() != dataset_hash or config.read_bytes() != config_bytes:
+    if file_sha256(dataset) != dataset_hash or config.read_bytes() != config_bytes:
         raise RuntimeError("Replay inputs changed during benchmark")
     before, after = median(timings["baseline"]), median(timings["optimized"])
     report = {
