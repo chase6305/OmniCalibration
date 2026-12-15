@@ -502,20 +502,23 @@ def run_asset_demo(
     actual_q_frames = []
     visibility = []
     render_seconds = 0.0
+    if rendered:
+        import time
+
+        from .render import _depth_renderer, depth_points
+
+        start = time.perf_counter()
+        render_frame = _depth_renderer(
+            observation_robot, observation_surfaces, camera_truth, intrinsics, cache=render_cache
+        )
+        render_seconds += time.perf_counter() - start
     for frame_index in range(frames_count):
         actual_q = (
             rng_pose.uniform(lower, upper) if reaching_targets is None else reaching_q[frame_index]
         )
         if rendered:
-            import time
-
-            from .render import depth_points, render_depth
-
             start = time.perf_counter()
-            image = render_depth(
-                observation_robot, actual_q, observation_surfaces, camera_truth, intrinsics,
-                cache=render_cache,
-            )
+            image = render_frame(actual_q)
             render_seconds += time.perf_counter() - start
             observed, pixels = depth_points(
                 image,

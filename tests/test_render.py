@@ -200,3 +200,81 @@ def test_depth_noise_is_reproducible_and_does_not_mutate_input():
     np.testing.assert_array_equal(first, second)
     np.testing.assert_array_equal(depth, np.ones_like(depth))
     assert np.isnan(first).sum() > 100
+
+
+@pytest.mark.parametrize("backend", ["embreex", "rtree"])
+def test_sequence_cache_skips_world_mesh_assembly_and_distinguishes_joint_origins(
+    monkeypatch, backend
+):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip(backend)
+    from omnicalib import render
+
+    def model(z):
+        origin = pose(translation=[0, 0, z])
+        return Robot("base", [Joint("q", "base", "arm", origin, np.eye(3)[2], "prismatic")])
+
+    mesh = trimesh.creation.box()
+    surfaces = [Surface("arm", [[0, 0, 0]], [[0, 0, 1]], mesh)]
+    view = pose(translation=[0, 0, -1.5])
+    lens = Pinhole(3, 3, 3, 3, 1, 1)
+    cache = RenderCache(4096)
+    calls = []
+    original = render._world_geometry
+
+    def assemble(items, transforms):
+        calls.append(transforms["arm"].copy())
+        return original(items, transforms)
+
+    monkeypatch.setattr(render, "_world_geometry", assemble)
+    sequence = render._depth_renderer(model(0), surfaces, view, lens, backend, cache=cache)
+    for q in [0, 1, 0]:
+        assert sequence([q]).depth[1, 1] == pytest.approx(1 + q)
+    assert len(calls) == 2
+
+    # The same q with a new joint origin is a different world pose. The
+    # resulting pose at q=0.75 was already drawn by the first sequence.
+    changed = render._depth_renderer(model(0.25), surfaces, view, lens, backend, cache=cache)
+    assert changed([0]).depth[1, 1] == pytest.approx(1.25)
+    assert changed([0.75]).depth[1, 1] == pytest.approx(2)
+    assert (len(calls), cache.hits, cache.misses) == (3, 2, 3)
+
+
+def test_render_measurement_verifies_image_bytes_and_rejects_partial_cache_hits(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    pytest.importorskip("resource")
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("embreex")
+    from omnicalib import assets, dataset
+    from scripts.benchmark_render import _sequence
+
+    robot = Robot("base", [Joint("q", "base", "arm", pose(), np.eye(3)[2], "prismatic")])
+    mesh = trimesh.creation.box()
+    surfaces = [Surface("arm", [[0, 0, 0]], [[0, 0, 1]], mesh)]
+    urdf = tmp_path / "arm.urdf"
+    urdf.write_bytes(b"fixture")
+    spec = {"surface_links": ["arm"]}
+    observations = SimpleNamespace(
+        joint_names=["q"],
+        frames=[None, None],
+        metadata={"intrinsics": asdict(Pinhole(128, 128, 90, 90, 63.5, 63.5))},
+        truth={
+            "actual_joint_positions": [[0.0], [0.25]],
+            "camera_transform": pose(translation=[0, 0, -1.5]),
+        },
+    )
+    monkeypatch.chdir(Path(assets.__file__).resolve().parents[1])
+    monkeypatch.setattr(assets, "load_asset_config", lambda *_: (spec, urdf, robot))
+    monkeypatch.setattr(assets, "sample_urdf_surfaces", lambda *_: (surfaces, []))
+    monkeypatch.setattr(dataset, "load_dataset", lambda *_, **kw: observations)
+
+    cold = _sequence(None, None, None)
+    warm = _sequence(None, None, None, warm_cache_mib=2)
+    assert warm["cache_hits"] == 2 and "cache_hits" not in cold
+    assert warm["sequence"] == cold["sequence"]
+    assert 1024**2 < warm["retained_pixel_bytes"] < 2 * 1024**2
+    with pytest.raises(ValueError, match="warm-cache-mib"):
+        _sequence(None, None, None, warm_cache_mib=1)

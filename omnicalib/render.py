@@ -150,7 +150,8 @@ def _embree_hits(geometry, origins, directions):
 class RenderCache:
     """Bounded reuse of clean first-hit images within one synthetic batch.
 
-    Hash the actual posed triangles, including face order and link boundaries.
+    Identify each image by the ordered local meshes, their transforms,
+    the camera and backend. A hit skips building the posed triangle arrays.
     Keep only pixel arrays and return independent copies so a caller can change
     an image without affecting subsequent noise draws or calibration runs.
     """
@@ -162,29 +163,14 @@ class RenderCache:
         self.retained_bytes = self.hits = self.misses = 0
         self._entries = OrderedDict()
 
-    def _render(self, geometry, face_ends, camera_pose, intrinsics, backend):
-        # The transpose is a contiguous view. Include lengths to delimit the
-        # three binary arrays without materializing a second scene in memory.
-        digest = hashlib.sha256(geometry.vertices.T)
-        digest.update(geometry.faces)
-        digest.update(face_ends)
-        key = (
-            len(geometry.vertices),
-            len(geometry.faces),
-            geometry.scale,
-            digest.digest(),
-            camera_pose.dtype.str,
-            camera_pose.tobytes(),
-            intrinsics,
-            backend,
-        )
+    def _render(self, key, draw):
         if key in self._entries:
             self.hits += 1
             self._entries.move_to_end(key)
             return tuple(a.copy() for a in self._entries[key])
 
         self.misses += 1
-        arrays = _render_geometry(geometry, face_ends, camera_pose, intrinsics, backend)
+        arrays = draw()
         size = sum(a.nbytes for a in arrays)
         if size <= self.max_bytes:
             while self.retained_bytes + size > self.max_bytes:
@@ -201,11 +187,51 @@ def render_depth(robot, q, surfaces, camera_pose, intrinsics, backend="embreex",
     Meshes are two-sided; near/far are optical-axis depth, not ray range.
     The model contains only the surfaces explicitly passed by the caller.
     """
+    # A public call may observe edited meshes, even when their identities
+    # are unchanged. Only the private frame loop owns a fixed sequence.
+    return _depth_renderer(robot, surfaces, camera_pose, intrinsics, backend, cache=cache)(q)
+
+
+def _hash_array(digest, data):
+    array = np.asarray(data)
+    # Delimit both the constituent meshes and their vertex/face boundaries.
+    digest.update(repr((array.shape, array.strides, array.dtype.str)).encode("ascii"))
+    digest.update(np.ascontiguousarray(array))
+
+
+def _depth_renderer(robot, surfaces, camera_pose, intrinsics, backend="embreex", *, cache=None):
+    """Prepare a sequence with fixed local meshes, camera and intrinsics."""
     surfaces = tuple(surfaces)
-    geometry, face_ends = _world_geometry(surfaces, robot.fk(q))
-    render = _render_geometry if cache is None else cache._render
-    arrays = render(geometry, face_ends, camera_pose, intrinsics, backend)
-    return DepthImage(*arrays, [s.link for s in surfaces])
+    if cache is not None:
+        scene = hashlib.sha256()
+        _hash_array(scene, camera_pose)
+        for surface in surfaces:
+            mesh = surface.mesh
+            if mesh is None:
+                raise ValueError("Depth rendering requires triangle meshes")
+            _hash_array(scene, mesh.vertices)
+            _hash_array(scene, mesh.faces)
+            _hash_array(scene, mesh.referenced_vertices)
+
+    def render(q):
+        transforms = robot.fk(q)
+
+        def draw():
+            geometry, ends = _world_geometry(surfaces, transforms)
+            return _render_geometry(geometry, ends, camera_pose, intrinsics, backend)
+
+        if cache is None:
+            arrays = draw()
+        else:
+            # Joint values alone cannot distinguish altered joint origins,
+            # fixed positions or mimic relationships. Hash the actual poses.
+            digest = scene.copy()
+            for surface in surfaces:
+                _hash_array(digest, transforms[surface.link])
+            arrays = cache._render((digest.digest(), intrinsics, backend), draw)
+        return DepthImage(*arrays, [s.link for s in surfaces])
+
+    return render
 
 
 def _render_geometry(geometry, face_ends, camera_pose, intrinsics, backend):
