@@ -10,9 +10,9 @@ from pathlib import Path
 from omnicalib.reporting import write_json
 
 if __package__:
-    from .benchmark import summarize
+    from .benchmark import BatchSummary
 else:
-    from benchmark import summarize
+    from benchmark import BatchSummary
 
 
 def main():
@@ -34,6 +34,10 @@ def main():
         for m in manifests
     ):
         raise SystemExit("Cannot combine different implementations, triangle backends or plans")
+    # The merged manifest describes one environment. Resume and comparison
+    # both rely on it for every checkpoint, including those from later shards.
+    if any(m.get("environment") != first.get("environment") for m in manifests):
+        raise SystemExit("Cannot combine different benchmark environments")
     expected_configs = {
         name: (value["sha256"], value["urdf_sha256"])
         for name, value in first.get("input_configs", {}).items()
@@ -47,7 +51,8 @@ def main():
             raise SystemExit("Input configurations or URDF hashes differ")
     seeds = sorted({seed for manifest in manifests for seed in manifest["seeds"]})
     cases = {case["id"] for case in first["plan"]["cases"]}
-    records = {}
+    settings = {}
+    summary = BatchSummary()
     duplicates = 0
     for directory in args.directories:
         for path in sorted((directory / "runs").glob("*.json")):
@@ -59,12 +64,13 @@ def main():
             ):
                 continue
             key = row["case"], row["seed"]
-            if key in records:
+            if key in settings:
                 duplicates += 1
-                if records[key]["settings"] != row["settings"]:
+                if settings[key] != row["settings"]:
                     raise SystemExit("Duplicate experiment has different settings")
                 continue
-            records[key] = row
+            settings[key] = row["settings"]
+            summary.add(row)
             write_json(args.output / "runs" / f"{key[0]}__seed_{key[1]}.json", row)
     snapshot = args.output / "source_snapshots" / fingerprint
     if not snapshot.exists():
@@ -87,13 +93,13 @@ def main():
         args.output / "summary.json",
         {
             **manifest,
-            "completed_runs": len(records),
+            "completed_runs": summary.total,
             "planned_runs": total,
-            "groups": summarize(list(records.values())),
+            "groups": summary.groups(),
         },
     )
-    print(f"Merged {len(records)}/{total} unique experiments -> {args.output}")
-    if args.require_complete and len(records) != total:
+    print(f"Merged {summary.total}/{total} unique experiments -> {args.output}")
+    if args.require_complete and summary.total != total:
         raise SystemExit(2)
 
 

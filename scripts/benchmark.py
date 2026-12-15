@@ -9,6 +9,7 @@ import os
 import shutil
 import time
 import traceback
+from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
 
@@ -97,73 +98,109 @@ def verify_resume_inputs(
     return checkpoints
 
 
-def summarize(records):
-    groups = {}
-    for record in records:
-        groups.setdefault(record["case"], []).append(record)
-    result = {}
-    for name, rows in groups.items():
-        valid = [r for r in rows if "error" not in r]
-        summary = {
-            "runs": len(rows),
-            "completed": len(valid),
-            "solver_successes": sum(r["result"]["success"] for r in valid),
-            "converged": sum(r["result"]["icp_converged"] for r in valid),
-            "full_rank": sum(
-                r["result"]["diagnostics"]["rank"] == r["result"]["diagnostics"]["parameters"]
-                for r in valid
-            ),
-            "accepted": sum(
-                all(
-                    p["decision"] == "propose"
-                    for p in r["result"]["proposal"]["parameters"][
-                        : len(r["result"]["joint_names"])
-                    ]
-                )
-                for r in valid
-            ),
-            "within_0p1deg_reference": sum(
-                r["result"]["max_joint_error_deg"] <= 0.1 for r in valid
-            ),
+class _CaseSummary:
+    """Retain only values used by the published statistics for one case."""
+
+    _METRICS = (
+        "max_joint_error_deg",
+        "rms_joint_error_deg",
+        "heldout_model_point_rms_mm",
+        "chest_translation_error_mm",
+        "chest_rotation_error_deg",
+        "elapsed_s",
+        "depth_scale_error_ppm",
+        "depth_scale",
+        "heldout_model_point_before_rms_mm",
+        "heldout_camera_point_rms_mm",
+        "heldout_camera_point_before_rms_mm",
+    )
+
+    def __init__(self):
+        self.counts = {
+            "runs": 0,
+            "completed": 0,
+            "solver_successes": 0,
+            "converged": 0,
+            "full_rank": 0,
+            "accepted": 0,
+            "within_0p1deg_reference": 0,
         }
-        standardized = []
-        for record in valid:
-            result_row = record["result"]
-            diagnostics = result_row["diagnostics"]
-            if diagnostics["rank"] != diagnostics["parameters"]:
-                continue
-            count = len(result_row["joint_names"])
-            sigma_deg = np.rad2deg(np.asarray(diagnostics["sigma"][:count], dtype=float))
-            errors = np.asarray(result_row["joint_error_deg"])
+        self.standardized = []
+        self.metrics = {name: [] for name in self._METRICS}
+        self._cached = None
+
+    def add(self, record):
+        self._cached = None
+        counts = self.counts
+        counts["runs"] += 1
+        if "error" in record:
+            return
+        row = record["result"]
+        diag = row["diagnostics"]
+        n = len(row["joint_names"])
+        full_rank = diag["rank"] == diag["parameters"]
+        counts["completed"] += 1
+        counts["solver_successes"] += row["success"]
+        counts["converged"] += row["icp_converged"]
+        counts["full_rank"] += full_rank
+        counts["accepted"] += all(
+            p["decision"] == "propose" for p in row["proposal"]["parameters"][:n]
+        )
+        counts["within_0p1deg_reference"] += row["max_joint_error_deg"] <= 0.1
+        if full_rank:
+            sigma_deg = np.rad2deg(np.asarray(diag["sigma"][:n], dtype=float))
+            errors = np.asarray(row["joint_error_deg"])
             finite = np.isfinite(sigma_deg) & (sigma_deg > 0)
-            standardized.extend((errors[finite] / sigma_deg[finite]).tolist())
-        if standardized:
-            standardized = np.asarray(standardized)
+            self.standardized.extend((errors[finite] / sigma_deg[finite]).tolist())
+        for metric, samples in self.metrics.items():
+            if metric in row:
+                samples.append(row[metric])
+
+    def snapshot(self):
+        if self._cached is not None:
+            return self._cached
+        summary = self.counts.copy()
+        if self.standardized:
+            standardized = np.asarray(self.standardized)
             summary["marginal_95pct_coverage"] = float(np.mean(np.abs(standardized) <= 1.96))
             summary["rms_standardized_error"] = float(np.sqrt(np.mean(standardized**2)))
-        for metric in (
-            "max_joint_error_deg",
-            "rms_joint_error_deg",
-            "heldout_model_point_rms_mm",
-            "chest_translation_error_mm",
-            "chest_rotation_error_deg",
-            "elapsed_s",
-            "depth_scale_error_ppm",
-            "depth_scale",
-            "heldout_model_point_before_rms_mm",
-            "heldout_camera_point_rms_mm",
-            "heldout_camera_point_before_rms_mm",
-        ):
-            data = np.array([r["result"][metric] for r in valid if metric in r["result"]])
-            if len(data):
-                summary[metric] = {
-                    "mean": float(data.mean()),
-                    "median": float(np.median(data)),
-                    "p95": float(np.quantile(data, 0.95)),
-                    "max": float(data.max()),
-                }
-        result[name] = summary
-    return result
+        for metric, values in self.metrics.items():
+            if not values:
+                continue
+            data = np.asarray(values)
+            summary[metric] = {
+                "mean": float(data.mean()),
+                "median": float(np.median(data)),
+                "p95": float(np.quantile(data, 0.95)),
+                "max": float(data.max()),
+            }
+        self._cached = summary
+        return summary
+
+
+class BatchSummary:
+    """Update only changed cases when publishing a new checkpoint."""
+
+    def __init__(self):
+        self._groups = defaultdict(_CaseSummary)
+        self.total = 0
+        self.failed = False
+
+    def add(self, record):
+        self._groups[record["case"]].add(record)
+        self.total += 1
+        self.failed |= "error" in record
+
+    def groups(self):
+        """Build a JSON-ready mapping, sharing entries for unchanged cases."""
+        return {name: stats.snapshot() for name, stats in self._groups.items()}
+
+
+def summarize(records):
+    summary = BatchSummary()
+    for row in records:
+        summary.add(row)
+    return summary.groups()
 
 
 def main():
@@ -187,17 +224,20 @@ def main():
     if args.render_cache_mib < 0:
         parser.error("--render-cache-mib must be nonnegative")
     root = Path(__file__).resolve().parents[1]
+    summary = BatchSummary()
     if args.summarize_only:
         manifest = json.loads((args.output / "manifest.json").read_text())
-        records = [json.loads(path.read_text()) for path in (args.output / "runs").glob("*.json")]
-        records = [row for row in records if row.get("source_sha256") == manifest["source_sha256"]]
+        for path in (args.output / "runs").glob("*.json"):
+            row = json.loads(path.read_text())
+            if row.get("source_sha256") == manifest["source_sha256"]:
+                summary.add(row)
         write_json(
             args.output / "summary.json",
             {
                 **manifest,
-                "completed_runs": len(records),
+                "completed_runs": summary.total,
                 "planned_runs": len(manifest["plan"]["cases"]) * len(manifest["seeds"]),
-                "groups": summarize(records),
+                "groups": summary.groups(),
             },
         )
         print(f"Summary: {args.output / 'summary.json'}")
@@ -206,7 +246,6 @@ def main():
     cache = RenderCache(args.render_cache_mib * 1024**2) if args.render_cache_mib else None
     seeds = plan["seeds"] if args.seeds is None else args.seeds
     fingerprint = source_fingerprint(root)
-    records = []
     manifest = {
         "source_sha256": fingerprint,
         "triangle_backend": triangle_backend(),
@@ -345,7 +384,7 @@ def main():
                 }
                 print(f"  ERROR: {type(error).__name__}: {error}", flush=True)
             write_json(path, record)
-        records.append(record)
+        summary.add(record)
         if checkpoint is not None and index + 1 < total:
             # A cached run has no new checkpoint to publish. Summarize on
             # the next new run or once at the end of a fully cached batch.
@@ -354,9 +393,9 @@ def main():
             args.output / "summary.json",
             {
                 **manifest,
-                "completed_runs": len(records),
+                "completed_runs": summary.total,
                 "planned_runs": total,
-                "groups": summarize(records),
+                "groups": summary.groups(),
             },
         )
     if cache is not None:
@@ -364,7 +403,7 @@ def main():
             f"Render cache in this process used {cache.retained_bytes} bytes "
             f"with {cache.hits} hits and {cache.misses} misses"
         )
-    if any("error" in row for row in records):
+    if summary.failed:
         raise SystemExit(1)
 
 

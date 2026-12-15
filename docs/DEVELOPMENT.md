@@ -100,8 +100,8 @@ seeds, configuration snapshots and referenced asset hashes. The fingerprint
 covers the package's Python and C++ sources. Earlier Python-only snapshots
 retain their original digest. A separate manifest entry records the selected
 search backend and the native binary's SHA-256 when present. Resume and merge
-require these values to agree. Use a **new output directory** after changing
-the implementation or binary. Source snapshots and review bundles include
+check these values and the recorded Python and dependency versions. Use a
+**new output directory** after changing the implementation or binary. Source snapshots and review bundles include
 `setup.py` and omit compiled extensions.
 
 Rendered batches can retain substantial mesh memory. Increase concurrent

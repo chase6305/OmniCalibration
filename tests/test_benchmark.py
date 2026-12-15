@@ -1,7 +1,10 @@
 import copy
+import gc
 import hashlib
 import json
+import math
 import sys
+import weakref
 
 import pytest
 
@@ -137,3 +140,106 @@ def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monke
     assert summary["completed_runs"] == summary["planned_runs"] == 4
     assert summary["render_cache_limits_mib"] == [0, 7, 8]
     assert summary["merged_from"] == [str(path) for path in parts]
+
+    monkeypatch.setattr(sys, "argv", ["benchmark", "--output", str(joined), "--summarize-only"])
+    benchmark.main()
+    assert json.loads((joined / "summary.json").read_text()) == summary
+
+
+def test_streaming_statistics_preserve_sparse_metrics_counts_and_order():
+    fit = {
+        "success": True,
+        "icp_converged": True,
+        "diagnostics": {"parameters": 3, "rank": 3, "sigma": [math.radians(0.05), 0, 1]},
+        "joint_names": ["one", "two"],
+        "proposal": {
+            "parameters": [{"decision": "propose"}, {"decision": "propose"}, {"decision": "skip"}]
+        },
+        "joint_error_deg": [0.05, 0.1],
+        "max_joint_error_deg": 0.1,
+    }
+    deficient = {
+        **fit,
+        "icp_converged": False,
+        "diagnostics": {"parameters": 3, "rank": 2, "sigma": None},
+        "proposal": {"parameters": [{"decision": "skip"}, {"decision": "propose"}]},
+        "joint_error_deg": [-0.3, 0.1],
+        "max_joint_error_deg": 0.3,
+        "depth_scale": 1.01,
+    }
+    records = [
+        {"case": "a", "result": fit},
+        {"case": "b", "error": {"message": "failed"}},
+        {"case": "a", "result": deficient},
+        {"case": "a", "result": {**fit, "joint_error_deg": [0.1, 0]}},
+    ]
+    stats = benchmark.BatchSummary()
+    stats.add(records[0])
+    first = stats.groups()
+    assert first["a"]["marginal_95pct_coverage"] == 1
+    assert not stats.failed and stats.total == 1
+    stats.add(records[1])
+    partial = stats.groups()
+    assert partial["a"] is first["a"]
+    for row in records[2:]:
+        stats.add(row)
+    groups = stats.groups()
+    assert stats.failed and stats.total == 4
+    assert first["a"]["runs"] == 1 and groups["b"] is partial["b"]
+    assert groups["b"]["runs"] == 1 and groups["b"]["completed"] == 0
+    assert "max_joint_error_deg" not in groups["b"]
+    assert groups["a"] == {
+        "runs": 3,
+        "completed": 3,
+        "solver_successes": 3,
+        "converged": 2,
+        "full_rank": 2,
+        "accepted": 2,
+        "within_0p1deg_reference": 2,
+        "marginal_95pct_coverage": 0.5,
+        "rms_standardized_error": pytest.approx(math.sqrt(2.5)),
+        "max_joint_error_deg": pytest.approx(
+            {"mean": 0.5 / 3, "median": 0.1, "p95": 0.28, "max": 0.3}
+        ),
+        "depth_scale": dict.fromkeys(["mean", "median", "p95", "max"], 1.01),
+    }
+    assert benchmark.summarize(iter(records)) == groups
+
+
+def test_summary_releases_raw_records_before_the_next_case():
+    class Payload:
+        pass
+
+    summary = benchmark.BatchSummary()
+    payload = Payload()
+    reference = weakref.ref(payload)
+    summary.add({"case": "a", "error": {"traceback": payload}})
+    del payload
+    gc.collect()
+    assert reference() is None
+
+
+@pytest.mark.parametrize("different", ["environment", "backend", "binary"])
+def test_merge_requires_consistent_provenance_before_writing(tmp_path, monkeypatch, different):
+    manifest = {
+        "source_sha256": "source",
+        "plan": {"cases": []},
+        "triangle_backend": {"name": "native", "binary_sha256": "first"},
+        "environment": {"numpy": "1.26.4"},
+    }
+    parts = [tmp_path / "first", tmp_path / "second"]
+    for part in parts:
+        part.mkdir()
+    (parts[0] / "manifest.json").write_text(json.dumps(manifest))
+    if different == "environment":
+        manifest["environment"]["numpy"] = "2.2.6"
+    elif different == "backend":
+        manifest["triangle_backend"] = {"name": "rtree"}
+    else:
+        manifest["triangle_backend"]["binary_sha256"] = "second"
+    (parts[1] / "manifest.json").write_text(json.dumps(manifest))
+    target = tmp_path / "merged"
+    monkeypatch.setattr(sys, "argv", ["merge", *map(str, parts), "--output", str(target)])
+    with pytest.raises(SystemExit, match="environment|triangle backend"):
+        merge_benchmarks.main()
+    assert not target.exists()
