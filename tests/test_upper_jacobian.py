@@ -3,7 +3,13 @@ import pytest
 
 from omnicalib.observability import jacobian
 from omnicalib.synthetic import upper_problem
-from omnicalib.upper import _MatchGroup, _UpperObjective
+from omnicalib.upper import _cross_rows, _MatchGroup, _UpperObjective
+
+
+def test_equal_length_cross_products_match_numpy():
+    rng = np.random.default_rng(702)
+    a, b = rng.normal(size=(2, 25, 6))[:, :, ::2]
+    np.testing.assert_array_equal(_cross_rows(a, b), np.cross(a, b))
 
 
 @pytest.mark.parametrize("estimate_camera", [True, False])
@@ -27,9 +33,11 @@ def test_articulated_point_plane_jacobian_at_nonzero_residual(
                 rng.normal(size=(count, 3)),
             )
         )
+    # Keep frame/group order across a frame with no retained observations.
+    matches = [(frames[0], groups[:3]), (frames[1], []), (frames[2], groups[3:])]
     objective = _UpperObjective(
         robot,
-        [(frames[0], groups)],
+        matches,
         nominal,
         0.001,
         estimate_camera,

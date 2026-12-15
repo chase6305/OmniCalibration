@@ -147,6 +147,17 @@ class _MatchGroup:
     rows: np.ndarray | None = None
 
 
+def _cross_rows(a, b):
+    """Cross products for equal length (n, 3) arrays."""
+    x, y, z = a.T
+    u, v, w = b.T
+    result = np.empty_like(a)
+    result[:, 0] = y * w - z * v
+    result[:, 1] = z * u - x * w
+    result[:, 2] = x * v - y * u
+    return result
+
+
 class _UpperObjective:
     """Analytic joint Jacobian; only six camera coordinates use tiny FD matrices.
 
@@ -252,7 +263,10 @@ class _UpperObjective:
                 camera_derivatives[i] = derivative[:3]
             rotation_derivatives = camera_derivatives[:, :, :3].transpose(0, 2, 1)
             translation_derivatives = camera_derivatives[:, None, :, 3]
-        errors, jacobians = [], []
+        total = sum(self._frame_counts)
+        errors = np.empty(total)
+        jacobian = np.empty((total, self.layout.size))
+        start = 0
         for frame, groups in self.matches:
             transforms, screws = _frame_fk(self.robot, frame, x[: self.n], with_jacobian=True)
             for group in groups:
@@ -261,24 +275,27 @@ class _UpperObjective:
                 normals = group.local_normals @ t[:3, :3].T
                 corrected_observed = group.observed * depth_scale
                 observed = transform_points(camera, corrected_observed)
-                errors.append(np.sum(normals * (observed - model), axis=1) / self.sigma)
+                rows = slice(start, start + len(observed))
+                start = rows.stop
+                errors[rows] = np.sum(normals * (observed - model), axis=1)
                 s = screws[group.link]
-                joint_jac = -normals @ s[:3] + np.cross(normals, observed) @ s[3:]
+                jacobian[rows, : self.n] = -normals @ s[:3] + _cross_rows(normals, observed) @ s[3:]
                 if self.estimate_camera:
                     # Batch the six camera perturbations for this group, then
                     # project each point displacement onto its plane normal.
                     displacement = corrected_observed @ rotation_derivatives
                     displacement += translation_derivatives
                     displacement *= normals
-                    camera_jac = displacement.sum(axis=-1).T
-                    joint_jac = np.column_stack((joint_jac, camera_jac))
+                    jacobian[rows, self.layout.camera_slice] = displacement.sum(axis=-1).T
                 if self.layout.scale:
-                    scale_jac = np.sum(normals * (observed - camera[:3, 3]), axis=1)
-                    joint_jac = np.column_stack((joint_jac, scale_jac))
-                jacobians.append(joint_jac / self.sigma)
+                    jacobian[rows, self.layout.scale_index] = np.sum(
+                        normals * (observed - camera[:3, 3]), axis=1
+                    )
+        errors /= self.sigma
+        jacobian /= self.sigma
         self._cached_x = np.asarray(x).copy()
-        self._cached_residual = np.concatenate(errors)
-        self._cached_jacobian = np.concatenate(jacobians)
+        self._cached_residual = errors
+        self._cached_jacobian = jacobian
 
     def fun(self, x):
         self._evaluate(x)
