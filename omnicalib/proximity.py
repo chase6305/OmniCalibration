@@ -32,12 +32,17 @@ class TriangleIndex:
         triangle_ids = np.full(len(points), -1, dtype=int)
         if len(points) == 0:
             return result, distances, triangle_ids
-        radii = self.vertex_tree.query(points)[0]
-        if max_distance is not None:
+        if max_distance is None:
+            radii = self.vertex_tree.query(points)[0]
+        else:
             limits = np.broadcast_to(np.asarray(max_distance, dtype=float), (len(points),))
             if np.any(limits < 0) or np.isnan(limits).any():
                 raise ValueError("Distance limits must be nonnegative")
-            radii = np.minimum(radii, limits)
+            # A vertex beyond every row's limit cannot tighten any box.
+            # cKDTree reports infinity for a miss, including an exact tie
+            # at the cutoff, so clipping still gives the same row radius.
+            radii = self.vertex_tree.query(points, distance_upper_bound=limits.max())[0]
+            np.minimum(radii, limits, out=radii)
         radii += 1e-10
         boxes = np.column_stack((points - radii[:, None], points + radii[:, None]))
         for first, faces, counts in intersection_batches(

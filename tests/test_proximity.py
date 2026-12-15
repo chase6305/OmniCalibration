@@ -47,6 +47,27 @@ def test_empty_triangle_query():
     assert projected.shape == (0, 3) and distance.size == ids.size == 0
 
 
+@pytest.mark.parametrize("limit", [0.0, 0.125, [0.0, 0.01, 0.125, 0.125], [0, 0.1, np.inf, 0.5]])
+def test_vertex_cutoff_preserves_the_original_query_boxes(monkeypatch, limit):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from omnicalib import proximity
+
+    index = TriangleIndex(trimesh.creation.box())
+    points = np.array([[0.5, 0.5, 0.5], [0.1, 0.2, 0.5], [0.5, 0.5, 0.625], [4, 4, 4]])
+    original = proximity.intersection_batches
+    captured = []
+
+    def record(tree, boxes, budget):
+        captured.append(boxes)
+        yield from original(tree, boxes, budget)
+
+    monkeypatch.setattr(proximity, "intersection_batches", record)
+    index.query(points, limit)
+    radii = np.minimum(index.vertex_tree.query(points)[0], limit)[:, None] + 1e-10
+    np.testing.assert_array_equal(captured[0], np.column_stack((points - radii, points + radii)))
+
+
 def test_distance_ties_choose_lowest_face_with_empty_groups():
     trimesh = pytest.importorskip("trimesh")
     pytest.importorskip("rtree")
