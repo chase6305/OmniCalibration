@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from omnicalib.geometry import pose
-from omnicalib.kinematics import Robot
+from omnicalib.geometry import inverse, pose, so3_exp, transform_points
+from omnicalib.kinematics import Joint, Robot
 from omnicalib.render import (
     DepthImage,
     DepthNoise,
@@ -30,9 +30,10 @@ def test_look_at_camera_convention():
     np.testing.assert_allclose(camera[:3, 1], [0, 0, -1])
 
 
-def test_nearest_surface_occludes_rear_plane():
+@pytest.mark.parametrize("backend", ["embreex", "rtree"])
+def test_nearest_surface_occludes_rear_plane(backend):
     trimesh = pytest.importorskip("trimesh")
-    pytest.importorskip("embreex")
+    pytest.importorskip(backend)
     robot = Robot("base", [])
     surfaces = []
     # Front plane covers center rays; larger rear plane covers the side rays.
@@ -46,11 +47,82 @@ def test_nearest_surface_occludes_rear_plane():
             Surface("base", np.asarray(mesh.vertices), np.tile([0, 0, 1.0], (4, 1)), mesh)
         )
     camera = Pinhole(5, 3, 2, 2, 2, 1)
-    image = render_depth(robot, [], surfaces, pose(), camera)
+    image = render_depth(robot, [], surfaces, pose(), camera, backend)
     assert image.depth[1, 2] == pytest.approx(1.0)
     assert image.depth[1, 0] == pytest.approx(2.0)
     assert image.link_ids[1, 2] == 0
     assert image.link_ids[1, 0] == 1
+    np.testing.assert_array_equal(image.normals_camera[1, 2], [0, 0, 1])
+
+    # The nearest hit occludes the rear plane even when clipped by the near plane.
+    clipped = Pinhole(5, 3, 2, 2, 2, 1, near=1.1, far=2.1)
+    image = render_depth(robot, [], surfaces, pose(), clipped, backend)
+    assert np.isnan(image.depth[1, 2])
+    assert image.link_ids[1, 2] == -1
+    assert image.depth[1, 0] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("backend", ["embreex", "rtree"])
+def test_all_rays_miss_and_a_single_pixel_hits_at_the_depth_limits(backend):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip(backend)
+    robot = Robot("base", [])
+    surface = Surface("base", [[0, 0, 0]], [[0, 0, 1]], trimesh.creation.box())
+    camera = Pinhole(1, 1, 1, 1, 0, 0, near=1.0, far=2.0)
+    empty = render_depth(robot, [], [surface], pose(translation=[0, 0, 2]), camera, backend)
+    assert empty.depth.shape == empty.link_ids.shape == (1, 1)
+    assert empty.normals_camera.shape == (1, 1, 3)
+    assert np.isnan(empty.depth).all() and np.isnan(empty.normals_camera).all()
+    assert (empty.link_ids == -1).all()
+    for depth in (camera.near, camera.far):
+        view = pose(translation=[0, 0, -0.5 - depth])
+        image = render_depth(robot, [], [surface], view, camera, backend)
+        assert image.depth[0, 0] == depth and image.link_ids[0, 0] == 0
+        np.testing.assert_array_equal(image.normals_camera[0, 0], [0, 0, -1])
+
+
+def test_first_hit_planes_match_transformed_full_mesh_without_mutating_links():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("embreex")
+    from trimesh.ray.ray_pyembree import RayMeshIntersector
+
+    joint = Joint("joint", "base", "arm", pose(translation=[0.35, 0.1, -0.4]), np.eye(3)[0])
+    robot = Robot("base", [joint])
+    box = trimesh.creation.box(extents=[0.7, 0.5, 0.1])
+    # A degenerate face and a remote, unreferenced vertex test face offsets
+    # and the distinct roles of scene scale and origin.
+    mesh = trimesh.Trimesh(
+        vertices=np.vstack([box.vertices, [-9, -8, 7]]),
+        faces=np.vstack([[0, 0, 0], box.faces]),
+        process=False,
+    )
+    surfaces = [Surface(link, [[0, 0, 0]], [[0, 0, 1]], mesh) for link in ("base", "arm")]
+    original = mesh.vertices.copy(), mesh.faces.copy()
+    camera = Pinhole(24, 20, 19, 19, 11.5, 9.5)
+    view = pose(so3_exp([0.03, -0.1, 0.04]), [0.2, 0.0, -1.5])
+    directions = camera.rays() @ view[:3, :3].T
+    origins = np.tile(view[:3, 3], (len(directions), 1))
+    for angle in (-0.2, 0.7):
+        transforms = robot.fk([angle])
+        world = trimesh.util.concatenate(
+            [mesh.copy().apply_transform(transforms[s.link]) for s in surfaces]
+        )
+        hits, rays, faces = RayMeshIntersector(world).intersects_location(
+            origins, directions, multiple_hits=False
+        )
+        image = render_depth(robot, [angle], surfaces, view, camera)
+        assert image.link_names == ["base", "arm"]
+        assert set(image.link_ids.flat) == {-1, 0, 1}
+        np.testing.assert_array_equal(np.flatnonzero(np.isfinite(image.depth)), rays)
+        np.testing.assert_array_equal(image.link_ids.ravel()[rays], faces // len(mesh.faces))
+        np.testing.assert_array_equal(
+            image.depth.ravel()[rays], transform_points(inverse(view), hits)[:, 2]
+        )
+        np.testing.assert_array_equal(
+            image.normals_camera.reshape(-1, 3)[rays], world.face_normals[faces] @ view[:3, :3]
+        )
+    np.testing.assert_array_equal(mesh.vertices, original[0])
+    np.testing.assert_array_equal(mesh.faces, original[1])
 
 
 def test_axial_noise_and_quantization_are_before_unprojection():

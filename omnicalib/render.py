@@ -73,6 +73,77 @@ class DepthImage:
     link_names: list
 
 
+@dataclass(eq=False, frozen=True)
+class _RayGeometry:
+    """Geometry used by the first-hit Embree query for a single pose."""
+
+    vertices: np.ndarray
+    faces: np.ndarray
+    scale: float
+
+
+def _world_geometry(surfaces, transforms):
+    """Assemble triangles in link order without copying textures or mesh caches."""
+    import trimesh
+
+    if not surfaces:
+        raise ValueError("Render at least one mesh")
+    if any(s.mesh is None for s in surfaces):
+        raise ValueError("Depth rendering requires triangle meshes")
+    face_ends = np.cumsum([len(s.mesh.faces) for s in surfaces])
+    if not face_ends[-1]:
+        raise ValueError("Render at least one triangle")
+    # Each axis is contiguous for the bound reductions and Embree scaling.
+    vertices = np.empty((sum(len(s.mesh.vertices) for s in surfaces), 3), order="F")
+    faces = np.empty((face_ends[-1], 3), dtype=np.int64)
+    lower, upper = np.full(3, np.inf), np.full(3, -np.inf)
+    vertex_start = face_start = 0
+    for surface, face_end in zip(surfaces, face_ends, strict=True):
+        mesh = surface.mesh
+        matrix = transforms[surface.link]
+        vertex_end = vertex_start + len(mesh.vertices)
+        world = vertices[vertex_start:vertex_end]
+        world[:] = trimesh.transform_points(mesh.vertices, matrix)
+        local_faces = np.asarray(mesh.faces)
+        if np.linalg.det(matrix[:3, :3]) < 0:
+            local_faces = local_faces[:, ::-1]
+        np.add(local_faces, vertex_start, out=faces[face_start:face_end])
+
+        # Trimesh uses only referenced vertices for scale, but retains all
+        # vertices when choosing the origin of the normalized Embree scene.
+        referenced = mesh.referenced_vertices
+        if not referenced.all():
+            world = world[referenced]
+        if len(world):
+            lower = np.minimum(lower, world.min(axis=0))
+            upper = np.maximum(upper, world.max(axis=0))
+        vertex_start, face_start = vertex_end, face_end
+    scale = float(((upper - lower) ** 2).sum() ** 0.5)
+    if scale < trimesh.constants.tol.zero:
+        scale = 1.0
+    return _RayGeometry(vertices, faces, scale), face_ends
+
+
+def _embree_hits(geometry, origins, directions):
+    """Find first-hit IDs, then intersect only those triangle planes in float64."""
+    import trimesh
+    from trimesh.ray.ray_pyembree import RayMeshIntersector
+
+    triangle_ids, ray_ids = RayMeshIntersector(geometry).intersects_id(
+        origins, directions, multiple_hits=False
+    )
+    triangles = geometry.vertices[geometry.faces[triangle_ids]]
+    normals, nondegenerate = trimesh.triangles.normals(triangles)
+    ray_ids, triangle_ids = ray_ids[nondegenerate], triangle_ids[nondegenerate]
+    hits, valid = trimesh.intersections.planes_lines(
+        plane_origins=triangles[nondegenerate, 0],
+        plane_normals=normals,
+        line_origins=origins[ray_ids],
+        line_directions=trimesh.util.unitize(directions[ray_ids]),
+    )
+    return hits, ray_ids[valid], triangle_ids[valid], normals[valid]
+
+
 def render_depth(robot, q, surfaces, camera_pose, intrinsics, backend="embreex"):
     """Render first intersections of complete triangles, never sampled points.
 
@@ -81,40 +152,33 @@ def render_depth(robot, q, surfaces, camera_pose, intrinsics, backend="embreex")
     """
     import trimesh
 
-    meshes, face_link = [], []
-    transforms = robot.fk(q)
-    for i, surface in enumerate(surfaces):
-        if surface.mesh is None:
-            raise ValueError("Depth rendering requires triangle meshes")
-        mesh = surface.mesh.copy()
-        mesh.apply_transform(transforms[surface.link])
-        meshes.append(mesh)
-        face_link.append(np.full(len(mesh.faces), i, dtype=np.int32))
-    if not meshes:
-        raise ValueError("Render at least one mesh")
-    world_mesh = trimesh.util.concatenate(meshes)
+    surfaces = tuple(surfaces)
+    geometry, face_ends = _world_geometry(surfaces, robot.fk(q))
+    directions = intrinsics.rays() @ camera_pose[:3, :3].T
+    origins = np.repeat(camera_pose[None, :3, 3], len(directions), axis=0)
     if backend == "embreex":
-        from trimesh.ray.ray_pyembree import RayMeshIntersector
+        hits, ray_ids, triangle_ids, hit_normals = _embree_hits(geometry, origins, directions)
     elif backend == "rtree":
         from trimesh.ray.ray_triangle import RayMeshIntersector
+
+        mesh = trimesh.Trimesh(vertices=geometry.vertices, faces=geometry.faces, process=False)
+        hits, ray_ids, triangle_ids = RayMeshIntersector(mesh).intersects_location(
+            origins, directions, multiple_hits=False
+        )
+        # Some R-tree versions return a flat empty array when all rays miss.
+        hits = hits.reshape(-1, 3)
+        hit_normals = mesh.face_normals[triangle_ids]
     else:
         raise ValueError("Choose embreex or rtree ray backend")
-    intersector = RayMeshIntersector(world_mesh)
-    ray_camera = intrinsics.rays()
-    directions = ray_camera @ camera_pose[:3, :3].T
-    origins = np.repeat(camera_pose[None, :3, 3], len(directions), axis=0)
-    hits, ray_ids, triangle_ids = intersector.intersects_location(
-        origins, directions, multiple_hits=False
-    )
     points_camera = transform_points(inverse(camera_pose), hits)
     depth = np.full(len(directions), np.nan)
     labels = np.full(len(directions), -1, dtype=np.int32)
     normals = np.full((len(directions), 3), np.nan)
     valid = (points_camera[:, 2] >= intrinsics.near) & (points_camera[:, 2] <= intrinsics.far)
-    ray_ids, triangle_ids = ray_ids[valid], triangle_ids[valid]
+    ray_ids = ray_ids[valid]
     depth[ray_ids] = points_camera[valid, 2]
-    labels[ray_ids] = np.concatenate(face_link)[triangle_ids]
-    normals[ray_ids] = world_mesh.face_normals[triangle_ids] @ camera_pose[:3, :3]
+    labels[ray_ids] = np.searchsorted(face_ends, triangle_ids[valid], side="right")
+    normals[ray_ids] = hit_normals[valid] @ camera_pose[:3, :3]
     shape = (intrinsics.height, intrinsics.width)
     return DepthImage(
         depth.reshape(shape),
