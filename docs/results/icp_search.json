@@ -1,0 +1,483 @@
+{
+  "baseline_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+  "candidate_numerical_commit": "e13f0620443787b308bc1cd1a8e453db42c24df6",
+  "baseline_source_sha256": "c944a01e77f8b67fa1c926881f2079ea52ed92234574ec5362045d4e9584a3f2",
+  "candidate_source_sha256": "99703119f4f48b2db6163a5183f172d41c1b20283b545ade732830057b359f91",
+  "environment": {
+    "python": "3.10.0",
+    "numpy": "1.26.4",
+    "scipy": "1.15.3",
+    "trimesh": "4.12.2",
+    "rtree": "1.4.1",
+    "embreex": "4.4.0.post1"
+  },
+  "timed_commit": "639dee48f7cbb3d827202c636906b5b73dbda7b4",
+  "regression": {
+    "plan": "configs/benchmark_throughput.json",
+    "plan_sha256": "f0ef7ac322d09a1bcaf9573e2a72d111251fe24285fff246c4daa44433aa2903",
+    "seeds": [
+      22001,
+      22002,
+      22003,
+      22004
+    ],
+    "scenario_count": 14,
+    "paired_runs": 56,
+    "differences": 0,
+    "exception_records": 0,
+    "excluded_fields": [
+      "result.elapsed_s",
+      "result.render_seconds",
+      "source_sha256"
+    ],
+    "verified_asset_files": 20,
+    "accepted": 52,
+    "rejected": [
+      {
+        "case": "left_unanchored",
+        "seed": 22001,
+        "reasons": [
+          "rank_deficient"
+        ]
+      },
+      {
+        "case": "left_unanchored",
+        "seed": 22002,
+        "reasons": [
+          "rank_deficient"
+        ]
+      },
+      {
+        "case": "left_unanchored",
+        "seed": 22003,
+        "reasons": [
+          "rank_deficient"
+        ]
+      },
+      {
+        "case": "left_unanchored",
+        "seed": 22004,
+        "reasons": [
+          "rank_deficient"
+        ]
+      }
+    ],
+    "accepted_above_0p1deg": [
+      {
+        "case": "dual_quadratic_axial",
+        "seed": 22003,
+        "error_deg": 0.13038985299635103,
+        "accepted": true
+      }
+    ],
+    "config_sha256": {
+      "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+      "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+      "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+      "configs/marvin_standalone_left.json": "f56f352026dec190e7773612c3287aa8aed39e14d1767dd56170266b6e19e8fe",
+      "configs/marvin_standalone_right.json": "d15371a74cdbd71364538c270c7c678c7132dde337d4af1747a5ada97f507de0"
+    },
+    "urdf_sha256": [
+      "8436c3ef0193903394d2f0a3e0f3dcfa67ee9859e4d5f302659824036c9bba62",
+      "c1dec0dad56bf3cfbf5a193f7623ef22d513ecc354e4b0ce90f1ccf05a432972",
+      "fc9130c78597c89d6551cb0f464652942351101f784b6dff603b558c1cb9fcc2"
+    ]
+  },
+  "reproduction": {
+    "matching_reports": 9,
+    "exclusions": [
+      "elapsed_s",
+      "render_seconds",
+      "marvin_left_replayed.json dataset directory (both paths validated)"
+    ],
+    "identical_archives": {
+      "depth_preview.npz": "5d41558463a755f9350574efafe2f95134e2d14465196692de38e8756fcbd057",
+      "marvin_dual.npz": "eb685894cf21865a0ad3ba185e6d9318705fa934fd7bc4a9a3dffc88ee8308d7",
+      "marvin_left.npz": "1645c7d37b239d1955239842d036669708bf37420a9d5dfd9e545c0b038917bc",
+      "marvin_right.npz": "45b0d54f43084b94a3bd9d43b48770e89941c4bb17b3ed1c0b9cef442cd27137"
+    },
+    "depth_preview_png_identical": true
+  },
+  "execution_policy": {
+    "thread_variables": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1"
+    },
+    "cpu_affinity": [
+      5
+    ],
+    "libspatialindex": "2.1.0"
+  },
+  "platform": {
+    "os": "Linux",
+    "machine": "x86_64",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor"
+  },
+  "triangle_queries": {
+    "seed": 20261109,
+    "alternating_pairs": 8,
+    "results": [
+      {
+        "faces": 320,
+        "points": 2000,
+        "max_distance": null,
+        "exact_match": true,
+        "baseline_seconds": 0.01721860538236797,
+        "optimized_seconds": 0.013217398431152105,
+        "speedup": 1.3027227311076144,
+        "timings_seconds": {
+          "baseline": [
+            0.01684346003457904,
+            0.016547698993235826,
+            0.016481664031744003,
+            0.017156482907012105,
+            0.01893473300151527,
+            0.017280727857723832,
+            0.02018112502992153,
+            0.017326684901490808
+          ],
+          "optimized": [
+            0.013244900852441788,
+            0.01251722197048366,
+            0.012564610922709107,
+            0.01287291501648724,
+            0.013189896009862423,
+            0.013755387160927057,
+            0.013678702991455793,
+            0.013668722938746214
+          ]
+        }
+      },
+      {
+        "faces": 320,
+        "points": 2000,
+        "max_distance": 0.02,
+        "exact_match": true,
+        "baseline_seconds": 0.0028444654308259487,
+        "optimized_seconds": 0.0020037321373820305,
+        "speedup": 1.4195836747632224,
+        "timings_seconds": {
+          "baseline": [
+            0.00287505891174078,
+            0.002897480968385935,
+            0.00282365083694458,
+            0.002805497031658888,
+            0.003331514075398445,
+            0.0028652800247073174,
+            0.0028054770082235336,
+            0.002799946116283536
+          ],
+          "optimized": [
+            0.002040216000750661,
+            0.0019729179330170155,
+            0.002032472053542733,
+            0.0019772371742874384,
+            0.0020291449036449194,
+            0.0019991782028228045,
+            0.0020082860719412565,
+            0.0019737910479307175
+          ]
+        }
+      },
+      {
+        "faces": 1280,
+        "points": 2000,
+        "max_distance": null,
+        "exact_match": true,
+        "baseline_seconds": 0.039871775661595166,
+        "optimized_seconds": 0.028299509431235492,
+        "speedup": 1.4089210895502953,
+        "timings_seconds": {
+          "baseline": [
+            0.03940265183337033,
+            0.03984781517647207,
+            0.04036896186880767,
+            0.043213241966441274,
+            0.03900023899041116,
+            0.03900829399935901,
+            0.039895736146718264,
+            0.040388098917901516
+          ],
+          "optimized": [
+            0.028840786078944802,
+            0.0281227040104568,
+            0.028889326844364405,
+            0.028164874063804746,
+            0.028380702948197722,
+            0.028218315914273262,
+            0.029248999198898673,
+            0.027893800986930728
+          ]
+        }
+      },
+      {
+        "faces": 1280,
+        "points": 2000,
+        "max_distance": 0.02,
+        "exact_match": true,
+        "baseline_seconds": 0.003906012512743473,
+        "optimized_seconds": 0.0024984345072880387,
+        "speedup": 1.563383991595325,
+        "timings_seconds": {
+          "baseline": [
+            0.004135187016800046,
+            0.003931480925530195,
+            0.0038963041733950377,
+            0.004994184011593461,
+            0.003886394901201129,
+            0.0039157208520919085,
+            0.0038423119112849236,
+            0.003854805137962103
+          ],
+          "optimized": [
+            0.002556645078584552,
+            0.0025101869832724333,
+            0.002486682031303644,
+            0.0024444120936095715,
+            0.002472775988280773,
+            0.0029468839056789875,
+            0.002441707067191601,
+            0.00253635598346591
+          ]
+        }
+      },
+      {
+        "faces": 1280,
+        "points": 10000,
+        "max_distance": null,
+        "exact_match": true,
+        "baseline_seconds": 0.19690805149730295,
+        "optimized_seconds": 0.14177845150697976,
+        "speedup": 1.3888432932109513,
+        "timings_seconds": {
+          "baseline": [
+            0.19691843586042523,
+            0.197125829057768,
+            0.19689766713418067,
+            0.19646289316006005,
+            0.1906100909691304,
+            0.18857889203354716,
+            0.19912593998014927,
+            0.20209039701148868
+          ],
+          "optimized": [
+            0.14434954384341836,
+            0.1419260709080845,
+            0.14163083210587502,
+            0.14069965691305697,
+            0.1403355069924146,
+            0.13810495007783175,
+            0.14567332295700908,
+            0.14437651494517922
+          ]
+        }
+      },
+      {
+        "faces": 1280,
+        "points": 10000,
+        "max_distance": 0.02,
+        "exact_match": true,
+        "baseline_seconds": 0.020027222926728427,
+        "optimized_seconds": 0.013055401155725121,
+        "speedup": 1.5340181958289338,
+        "timings_seconds": {
+          "baseline": [
+            0.020571354078128934,
+            0.01991463894955814,
+            0.02000158396549523,
+            0.02011604211293161,
+            0.019906444009393454,
+            0.020052861887961626,
+            0.019974593073129654,
+            0.020146960159763694
+          ],
+          "optimized": [
+            0.012846313882619143,
+            0.012830385006964207,
+            0.01323271682485938,
+            0.013086850987747312,
+            0.013070009183138609,
+            0.013040793128311634,
+            0.013150440994650126,
+            0.012922940077260137
+          ]
+        }
+      }
+    ],
+    "isolated_unbounded_query": {
+      "points": 40000,
+      "faces": 1280,
+      "result_sha256": "466b6befd6b5beb150d00574450ab0d148854d33073386c459b0274a2d3fd369",
+      "peak_rss_bytes": {
+        "baseline": 118865920,
+        "optimized": 95682560
+      },
+      "startup_peak_rss_bytes": {
+        "baseline": 11796480,
+        "optimized": 11796480
+      },
+      "linux_vm_hwm_matches_getrusage": true
+    }
+  },
+  "replay": {
+    "alternating_pairs_per_mode": 6,
+    "outer_iterations": 30,
+    "results": [
+      {
+        "mode": "left",
+        "dataset_sha256": "1645c7d37b239d1955239842d036669708bf37420a9d5dfd9e545c0b038917bc",
+        "config_sha256": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+        "exact_match": true,
+        "timings_seconds": {
+          "baseline": [
+            24.580369105096906,
+            26.071306762984022,
+            25.088602592004463,
+            24.326374352909625,
+            24.93453422910534,
+            24.254465630976483
+          ],
+          "optimized": [
+            6.092745841946453,
+            5.691064810147509,
+            5.451285690069199,
+            5.396336653036997,
+            5.435907655162737,
+            5.289121394045651
+          ]
+        },
+        "baseline_median_seconds": 24.757451667101122,
+        "optimized_median_seconds": 5.443596672615968,
+        "speedup": 4.547995223754098,
+        "frames": 8,
+        "points": 9970
+      },
+      {
+        "mode": "right",
+        "dataset_sha256": "45b0d54f43084b94a3bd9d43b48770e89941c4bb17b3ed1c0b9cef442cd27137",
+        "config_sha256": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+        "exact_match": true,
+        "timings_seconds": {
+          "baseline": [
+            16.62500681495294,
+            16.943828064016998,
+            17.897775256074965,
+            17.326021180022508,
+            17.171819979092106,
+            17.672488771844655
+          ],
+          "optimized": [
+            4.689598149154335,
+            4.353379532927647,
+            4.988515931880102,
+            4.654266915982589,
+            4.636091151973233,
+            4.532279998995364
+          ]
+        },
+        "baseline_median_seconds": 17.248920579557307,
+        "optimized_median_seconds": 4.645179033977911,
+        "speedup": 3.7132951073332796,
+        "frames": 8,
+        "points": 9897
+      },
+      {
+        "mode": "dual",
+        "dataset_sha256": "eb685894cf21865a0ad3ba185e6d9318705fa934fd7bc4a9a3dffc88ee8308d7",
+        "config_sha256": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+        "exact_match": true,
+        "timings_seconds": {
+          "baseline": [
+            13.7629123700317,
+            13.592992682941258,
+            13.31862870696932,
+            13.527520695934072,
+            13.51682542078197,
+            13.275202916003764
+          ],
+          "optimized": [
+            3.941586537985131,
+            4.0311029478907585,
+            4.040136938216165,
+            4.280186723917723,
+            3.988799036014825,
+            3.986554513918236
+          ]
+        },
+        "baseline_median_seconds": 13.522173058358021,
+        "optimized_median_seconds": 4.009950991952792,
+        "speedup": 3.372154194775559,
+        "frames": 8,
+        "points": 13169
+      }
+    ],
+    "solver_options": {
+      "trim_start_iteration": 2,
+      "uncertainty_step_fraction": 0.05,
+      "step_relaxation": 0.5
+    },
+    "garbage_collection": {
+      "automatic_enabled": true,
+      "thresholds": [
+        700,
+        10,
+        10
+      ],
+      "before_each_timed_call": "full collection, excluded from elapsed time"
+    },
+    "timed_region": "calibrate_dataset including model loading, indexing, solving and reporting"
+  },
+  "left_replay_memory": {
+    "calls_per_worker": 3,
+    "workers": 4,
+    "all_non_timing_reports_match": true,
+    "measurements": {
+      "baseline_default": {
+        "collect_before_each_call": false,
+        "peak_rss_bytes": 360284160,
+        "rss_bytes_after_each_call": [
+          276627456,
+          345419776,
+          325468160
+        ],
+        "rss_bytes_after_final_collection": 322338816,
+        "live_meshes_after_final_collection": 0
+      },
+      "baseline_gc": {
+        "collect_before_each_call": true,
+        "peak_rss_bytes": 280743936,
+        "rss_bytes_after_each_call": [
+          280375296,
+          260444160,
+          260747264
+        ],
+        "rss_bytes_after_final_collection": 260747264,
+        "live_meshes_after_final_collection": 0
+      },
+      "optimized_default": {
+        "collect_before_each_call": false,
+        "peak_rss_bytes": 349663232,
+        "rss_bytes_after_each_call": [
+          263409664,
+          343285760,
+          323346432
+        ],
+        "rss_bytes_after_final_collection": 320217088,
+        "live_meshes_after_final_collection": 0
+      },
+      "optimized_gc": {
+        "collect_before_each_call": true,
+        "peak_rss_bytes": 275947520,
+        "rss_bytes_after_each_call": [
+          266780672,
+          272482304,
+          257306624
+        ],
+        "rss_bytes_after_final_collection": 257306624,
+        "live_meshes_after_final_collection": 0
+      }
+    }
+  }
+}

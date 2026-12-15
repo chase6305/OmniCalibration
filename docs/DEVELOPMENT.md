@@ -13,6 +13,7 @@ for display. Coordinates and dataset requirements are defined in the
 | Robot assets | [`omnicalib/assets.py`](../omnicalib/assets.py) | Read URDF/meshes, generate synthetic observations, fit saved datasets, produce proposals |
 | Dataset I/O | [`omnicalib/dataset.py`](../omnicalib/dataset.py) | Validate and serialize named-joint NPZ observations; keep truth optional |
 | Upper-body fit | [`omnicalib/upper.py`](../omnicalib/upper.py) | Refresh associations, optimize offsets/extrinsics, continue or retry candidates |
+| Triangle search | [`omnicalib/proximity.py`](../omnicalib/proximity.py), [`omnicalib/_rtree.py`](../omnicalib/_rtree.py) | Bound searches, reuse candidates, project points and break face ties |
 | Parameter layout | [`omnicalib/parameters.py`](../omnicalib/parameters.py) | Joint/camera/scale slices, bounds, and convergence tolerances |
 | Diagnostics | [`omnicalib/observability.py`](../omnicalib/observability.py) | Local rank, conditioning, physical-unit covariance, and uncertainty limits |
 | Depth and noise | [`omnicalib/render.py`](../omnicalib/render.py), [`omnicalib/noise.py`](../omnicalib/noise.py) | Synthetic first-hit depth and conditional covariance models |
@@ -36,6 +37,11 @@ visible together. Three helpers contain distinct phases:
   measured residuals, convergence, and diagnostics. It does not read truth.
 
 `_UpperObjective` freezes associations and covariance during each inner solve.
+`_match_triangles` uses the previous projection to bound a fresh search at
+the current pose. Frame-local candidate caches live for one solve. See
+[exact ICP replay](ICP_SEARCH.md) for the matching invariants, memory limits
+and comparisons against a full search.
+
 `_valid_candidate` applies the same acceptance predicate to continuation and
 retry candidates. The final correction proposal additionally records reasons
 and units; the raw estimate remains available even when the proposal retains

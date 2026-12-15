@@ -4,6 +4,8 @@
 
 | 目的 | 计划 | 规模 | 结果目录（相对仓库） |
 |---|---|---:|---|
+| [精确 ICP 搜索回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 56 | `outputs/replay_20261215/candidate56` |
+| [单臂与双臂交替回放计时](results/icp_search.json) | `scripts/benchmark_replay.py` | 18 对 | `outputs/replay_20261215` |
 | v0.3.2 预算与异常后续验证 | `configs/benchmark_budget_v032.json` | 64 | `outputs/budget_v032_complete` |
 | v0.3.1 续算独立验证 | `configs/benchmark_continuation_final_v031.json` | 28 | `outputs/continuation_final_complete` |
 | v0.3.1 历史未稳定案例成对对照 | `configs/benchmark_continuation_paired_v031.json` | 4 | `outputs/continuation_paired_complete` |
