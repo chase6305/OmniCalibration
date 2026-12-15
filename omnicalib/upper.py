@@ -114,10 +114,11 @@ def _frame_fk(robot, frame, offsets, with_jacobian=False):
 class _FrameKinematics:
     """Share one set of link poses and screws across consecutive ICP phases."""
 
-    def __init__(self, robot, frames):
+    def __init__(self, robot, frames, *, eager_jacobian=True):
         self.robot, self.frames = robot, frames
+        self.eager_jacobian = eager_jacobian
         self.batch = None
-        self.offsets = None
+        self.offsets = self.screws = None
         # Fall back to streaming when retaining every frame would be costly.
         width = len(robot.active_names)
         records = len(frames) * (len(getattr(robot, "joints", ())) + 1)
@@ -131,10 +132,17 @@ class _FrameKinematics:
     def __call__(self, offsets, with_jacobian=False):
         if self.batch is None:
             return (_frame_fk(self.robot, f, offsets, with_jacobian) for f in self.frames)
-        if self.offsets is None or not np.array_equal(self.offsets, offsets):
-            transforms, screws = self.batch(self.q + offsets, with_jacobians=True)
+        changed = self.offsets is None or not np.array_equal(self.offsets, offsets)
+        if changed or (with_jacobian and self.screws is None):
+            # Analytic ICP reuses screws from the matching step. Numerical
+            # perturbations only need poses until whitening or diagnostics.
+            if with_jacobian or self.eager_jacobian:
+                transforms, screws = self.batch(self.q + offsets, with_jacobians=True)
+                self.screws = [{k: s[i] for k, s in screws.items()} for i in range(len(self.q))]
+            else:
+                transforms = self.batch(self.q + offsets)
+                self.screws = None
             self.poses = [{k: t[i] for k, t in transforms.items()} for i in range(len(self.q))]
-            self.screws = [{k: s[i] for k, s in screws.items()} for i in range(len(self.q))]
             self.offsets = offsets.copy()
         return zip(self.poses, self.screws, strict=True) if with_jacobian else self.poses
 
@@ -966,7 +974,7 @@ def calibrate_upper(
     # Keep only the latest groups for each frame in this solve. Camera
     # retries and local continuations start with their own search state.
     previous = [() for _ in frames]
-    kinematics = _FrameKinematics(robot, frames)
+    kinematics = _FrameKinematics(robot, frames, eager_jacobian=jacobian_mode == "analytic")
     caches = [
         CandidateCache(_CANDIDATE_CACHE_BYTES // len(frames)) if matching == "triangle" else None
         for _ in frames

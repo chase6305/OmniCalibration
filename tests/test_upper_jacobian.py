@@ -35,6 +35,23 @@ def test_frame_cache_reuses_only_matching_offsets_and_streams_above_budget(monke
                 np.testing.assert_array_equal(got[link], want[link])
 
 
+def test_pose_only_frame_cache_upgrades_at_the_same_offsets_and_discards_stale_screws():
+    robot, _, frames, _, _, _ = upper_problem()
+    lazy = upper._FrameKinematics(robot, frames, eager_jacobian=False)
+    eager = upper._FrameKinematics(robot, frames)
+    width = len(robot.active_names)
+    for offsets in (np.zeros(width), np.linspace(-0.02, 0.01, width)):
+        poses = lazy(offsets)
+        assert lazy.screws is None and lazy(offsets.copy()) is poses
+        upgraded = lazy(offsets, with_jacobian=True)
+        expected = eager(offsets, with_jacobian=True)
+        for pose, (transforms, screws), (ref, jac) in zip(poses, upgraded, expected, strict=True):
+            for link in ref:
+                np.testing.assert_array_equal(pose[link], ref[link])
+                np.testing.assert_array_equal(transforms[link], ref[link])
+                np.testing.assert_array_equal(screws[link], jac[link])
+
+
 @pytest.mark.parametrize("count", [1, 3])
 def test_residual_only_defers_and_refreshes_the_jacobian(monkeypatch, count):
     robot, surfaces, frames, nominal, _, _ = upper_problem()
