@@ -2,19 +2,29 @@
 """Check provenance, artifact consistency, and acceptance invariants of a batch."""
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
 
 from omnicalib.reporting import file_sha256, source_fingerprint, write_json
 
+if __package__:
+    from .compare_benchmarks import loads_strict
+else:
+    from compare_benchmarks import loads_strict
+
 
 def read_json(path):
-    def invalid(value):
-        raise ValueError(f"Nonstandard JSON number {value} in {path}")
+    try:
+        return loads_strict(path.read_text())
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
 
-    return json.loads(path.read_text(), parse_constant=invalid)
+
+def _require(condition, message):
+    """The audit must run even when Python strips assert statements with -O."""
+    if not condition:
+        raise AssertionError(message)
 
 
 def audit_continuations(value, budget):
@@ -27,10 +37,13 @@ def audit_continuations(value, budget):
     for name, item in value.items():
         if name == "local_continuation" and isinstance(item, dict) and item.get("used"):
             if "error" in item:
-                assert not item["converged"] and isinstance(item["error"], str)
+                _require(
+                    not item["converged"] and isinstance(item["error"], str),
+                    "Invalid continuation failure",
+                )
             else:
-                assert "continuation_history" in item, "Missing continuation history"
-                assert len(item["continuation_history"]) <= budget, "Continuation exceeded budget"
+                _require("continuation_history" in item, "Missing continuation history")
+                _require(len(item["continuation_history"]) <= budget, "Continuation exceeded budget")
             count += 1
         count += audit_continuations(item, budget)
     return count
@@ -46,25 +59,29 @@ def main():
     manifest = read_json(args.directory / "manifest.json")
     fingerprint = manifest["source_sha256"]
     snapshot = args.directory / "source_snapshots" / fingerprint
-    assert source_fingerprint(snapshot / "omnicalib") == fingerprint, "Frozen source digest mismatch"
+    _require(
+        source_fingerprint(snapshot / "omnicalib") == fingerprint, "Frozen source digest mismatch"
+    )
     current_hash = source_fingerprint(Path(__file__).resolve().parents[1] / "omnicalib")
     for config in manifest["input_configs"].values():
         frozen = snapshot / "input_configs" / f"{config['sha256']}.json"
-        assert file_sha256(frozen) == config["sha256"], (
-            "Frozen configuration digest mismatch"
-        )
+        _require(file_sha256(frozen) == config["sha256"], "Frozen configuration digest mismatch")
     cases = {c["id"]: c for c in manifest["plan"]["cases"]}
     expected = {(case, seed) for case in cases for seed in manifest["seeds"]}
+    _require(
+        len(expected) == len(manifest["plan"]["cases"]) * len(manifest["seeds"]),
+        "Duplicate case or seed in benchmark manifest",
+    )
     seen, asset_hashes, exceptional, rejected, inaccurate = set(), {}, [], [], []
     completed = accepted = 0
     for path in sorted((args.directory / "runs").glob("*.json")):
         row = read_json(path)
         key = row["case"], row["seed"]
-        assert key in expected and key not in seen, f"Unexpected/duplicate key {key}"
+        _require(key in expected and key not in seen, f"Unexpected/duplicate key {key}")
         seen.add(key)
-        assert row["source_sha256"] == fingerprint, f"Mixed source {key}"
+        _require(row["source_sha256"] == fingerprint, f"Mixed source {key}")
         config = manifest["input_configs"][cases[row["case"]]["config"]]
-        assert row["config_sha256"] == config["sha256"], f"Mixed input config {key}"
+        _require(row["config_sha256"] == config["sha256"], f"Mixed input config {key}")
         if "error" in row:
             exceptional.append({"case": key[0], "seed": key[1], "error": row["error"]})
             continue
@@ -75,49 +92,65 @@ def main():
             continuation_budget = row["settings"].get("outer_iterations", 12)
         audit_continuations(r.get("initialization", {}), continuation_budget)
         completed += 1
-        assert r["urdf_sha256"] == config["urdf_sha256"], f"Mixed URDF {key}"
+        _require(r["urdf_sha256"] == config["urdf_sha256"], f"Mixed URDF {key}")
         sources = r["mesh_sources"] + [{"path": r["urdf"], "sha256": r["urdf_sha256"]}]
         for source in sources:
             filename, digest = source["path"], source["sha256"]
-            assert asset_hashes.get(filename, digest) == digest, (
-                f"Asset changed across runs: {filename}"
+            _require(
+                asset_hashes.get(filename, digest) == digest,
+                f"Asset changed across runs: {filename}",
             )
             asset_hashes[filename] = digest
         diag = r["diagnostics"]
         n = len(r["joint_names"])
         p = n + 6 * bool(r["estimate_camera"]) + bool(r.get("estimate_depth_scale", False))
-        assert diag["parameters"] == p and len(diag["sigma"]) == p, f"Parameter layout {key}"
-        assert 0 <= diag["rank"] <= p
+        _require(diag["parameters"] == p and len(diag["sigma"]) == p, f"Parameter layout {key}")
+        _require(0 <= diag["rank"] <= p, f"Invalid rank {key}")
         if diag["rank"] == p:
             covariance = np.asarray(diag["covariance"])
-            assert covariance.shape == (p, p) and np.isfinite(covariance).all()
+            _require(
+                covariance.shape == (p, p) and np.isfinite(covariance).all(),
+                f"Invalid covariance {key}",
+            )
             np.testing.assert_allclose(
                 np.diag(covariance), np.square(diag["sigma"]), rtol=1e-9, atol=1e-18
             )
         else:
-            assert diag["covariance"] is None
+            _require(diag["covariance"] is None, f"Covariance on a rank-deficient fit {key}")
         profile = r["residual_profile"]
-        assert profile["overall"]["count"] == r["correspondences"]
-        assert sum(x["count"] for x in profile["frames"]) == r["correspondences"]
-        assert sum(x["count"] for x in profile["links"].values()) == r["correspondences"]
+        total = r["correspondences"]
+        _require(profile["overall"]["count"] == total, f"Residual count {key}")
+        _require(sum(x["count"] for x in profile["frames"]) == total, f"Frame counts {key}")
+        _require(sum(x["count"] for x in profile["links"].values()) == total, f"Link counts {key}")
         np.testing.assert_allclose(
             profile["overall"]["rms_mm"], r["point_to_plane_rms_mm"], rtol=1e-10
         )
         if r["icp_converged"]:
-            assert all(h["solver_success"] for h in r["history"][-2:]), (
-                f"Unstable terminal solve {key}"
+            _require(
+                all(h["solver_success"] for h in r["history"][-2:]),
+                f"Unstable terminal solve {key}",
             )
         proposal = r["proposal"]
-        assert proposal["block_supported"] == (not proposal["block_reasons"])
+        _require(
+            proposal["block_supported"] is (not proposal["block_reasons"]),
+            f"Inconsistent proposal reasons {key}",
+        )
         if proposal["block_supported"]:
-            assert (
-                r["success"] and r["icp_converged"] and r["quality_passed"] and not r["at_bounds"]
+            _require(
+                r["success"] and r["icp_converged"] and r["quality_passed"] and not r["at_bounds"],
+                f"Accepted fit failed quality checks {key}",
             )
-            assert diag["rank"] == p and all(diag["supported"])
-            assert all(d["decision"] == "propose" for d in proposal["parameters"][:n])
+            _require(diag["rank"] == p and all(diag["supported"]), f"Unsupported fit {key}")
+            _require(
+                all(d["decision"] == "propose" for d in proposal["parameters"][:n]),
+                f"Accepted joint retained {key}",
+            )
             accepted += 1
         else:
-            assert all(d["decision"] == "retain" for d in proposal["parameters"])
+            _require(
+                all(d["decision"] == "retain" for d in proposal["parameters"]),
+                f"Rejected fit proposed a correction {key}",
+            )
             rejected.append({"case": key[0], "seed": key[1], "reasons": proposal["block_reasons"]})
         if cases[key[0]].get("expected_observable", True) and r["max_joint_error_deg"] > 0.1:
             inaccurate.append(
@@ -130,7 +163,7 @@ def main():
             )
     missing = sorted(expected - seen)
     if not args.allow_incomplete:
-        assert not missing, f"Missing {len(missing)} expected runs"
+        _require(not missing, f"Missing {len(missing)} expected runs")
     original_roots = {Path(c["asset_root"]).resolve() for c in manifest["input_configs"].values()}
     if args.asset_root and len(original_roots) != 1:
         raise ValueError("A single --asset-root requires one original asset root")
@@ -138,9 +171,7 @@ def main():
         actual = Path(filename)
         if args.asset_root:
             actual = args.asset_root.resolve() / actual.relative_to(next(iter(original_roots)))
-        assert file_sha256(actual) == digest, (
-            f"Current asset differs: {filename}"
-        )
+        _require(file_sha256(actual) == digest, f"Current asset differs: {filename}")
     result = {
         "source_sha256": fingerprint,
         "working_source_matches_snapshot": current_hash == fingerprint,
