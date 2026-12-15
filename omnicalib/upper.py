@@ -320,22 +320,27 @@ class _UpperObjective:
                 offset += count
         return result
 
-    def _evaluate(self, x):
+    def _evaluate(self, x, *, with_jacobian=True):
         if self._cached_x is not None and np.array_equal(x, self._cached_x):
-            return
+            if not with_jacobian or self._cached_jacobian is not None:
+                return
         correction = self.layout.camera_correction(x)
         depth_scale = self.layout.depth_scale(x)
         camera = self.nominal @ se3_exp(correction)
-        if self.estimate_camera:
+        if with_jacobian and self.estimate_camera:
             camera_derivatives = se3_pose_derivatives(self.nominal, correction)
             rotation_derivatives = camera_derivatives[3:, :, :3].transpose(0, 2, 1)
             translation_derivatives = camera_derivatives[:, None, :, 3]
         total = sum(self._frame_counts)
         errors = np.empty(total)
-        jacobian = np.empty((total, self.layout.size))
+        jacobian = np.empty((total, self.layout.size)) if with_jacobian else None
         start = 0
-        states = self._kinematics(x[: self.n], with_jacobian=True)
-        for batches, (transforms, screws) in zip(self._blocks, states, strict=True):
+        states = self._kinematics(x[: self.n], with_jacobian=with_jacobian)
+        for batches, state in zip(self._blocks, states, strict=True):
+            if with_jacobian:
+                transforms, screws = state
+            else:
+                transforms = state
             for points, groups in batches:
                 rows = slice(start, start + len(points))
                 start = rows.stop
@@ -351,6 +356,8 @@ class _UpperObjective:
                     np.matmul(group.local_normals, rotation, out=normals[local])
 
                 errors[rows] = _sum_xyz(normals * (observed - model))
+                if not with_jacobian:
+                    continue
                 cross = None
                 block = jacobian[rows, : self.n]
                 for group, local in groups:
@@ -375,7 +382,8 @@ class _UpperObjective:
                         normals * (observed - camera[:3, 3])
                     )
         errors /= self.sigma
-        jacobian /= self.sigma
+        if with_jacobian:
+            jacobian /= self.sigma
         self._cached_x = np.asarray(x).copy()
         self._cached_residual = errors
         self._cached_jacobian = jacobian
@@ -385,12 +393,17 @@ class _UpperObjective:
         # least_squares scales robust-loss Jacobians in place: never expose cache.
         return self._whiten(self._cached_residual)
 
+    def residual_only(self, x):
+        """Skip analytic derivatives for finite differences and damped step reports."""
+        self._evaluate(x, with_jacobian=False)
+        return self._whiten(self._cached_residual)
+
     def jac(self, x):
         self._evaluate(x)
         return self._whiten(self._cached_jacobian)
 
     def raw_residual(self, x):
-        self._evaluate(x)
+        self._evaluate(x, with_jacobian=False)
         return self._cached_residual.copy()
 
 
@@ -1024,9 +1037,10 @@ def calibrate_upper(
             axial_range_power=axial_range_power,
         )
         objective.initialize_whitening(x)
-        initial_residual = objective.fun(x)
+        residual = objective.fun if jacobian_mode == "analytic" else objective.residual_only
+        initial_residual = residual(x)
         fit = least_squares(
-            objective.fun,
+            residual,
             x,
             jac=objective.jac if jacobian_mode == "analytic" else "3-point",
             loss=loss,
@@ -1053,7 +1067,7 @@ def calibrate_upper(
         scaled_step = float(np.max(np.abs(fit.x - x) / effective_tolerance))
         damping = step_relaxation if scaled_step <= relaxation_step_ratio else 1.0
         x = fit.x if damping == 1.0 else x + damping * (fit.x - x)
-        fitted_residual = objective.fun(x)
+        fitted_residual = objective.residual_only(x)
         history.append(
             {
                 "iteration": iteration + 1,

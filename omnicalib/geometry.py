@@ -57,44 +57,7 @@ def _left_jacobian(phi):
     return np.eye(3) + a * k + b * k @ k
 
 
-def se3_exp(xi):
-    xi = np.asarray(xi, dtype=float)
-    return pose(so3_exp(xi[3:]), _left_jacobian(xi[3:]) @ xi[:3])
-
-
-def se3_pose_derivatives(nominal, xi):
-    """Central differences of the first three rows of nominal @ se3_exp(xi).
-
-    The three translation perturbations share the rotation and its left
-    Jacobian. Keep both translated endpoints so their subtraction rounds
-    exactly as it does when differencing two full poses.
-    """
-    xi = np.asarray(xi, dtype=float)
-    derivatives = np.empty((6, 3, 4))
-    left = _left_jacobian(xi[3:])
-    relative_step = np.cbrt(np.finfo(float).eps)
-    for i in range(6):
-        step = relative_step * max(1.0, abs(xi[i]))
-        delta = np.zeros(6)
-        delta[i] = step
-        plus, minus = xi + delta, xi - delta
-        if i < 3:
-            change = np.zeros((4, 4))
-            change[:3, 3] = left @ plus[:3] - left @ minus[:3]
-        else:
-            change = se3_exp(plus) - se3_exp(minus)
-        derivatives[i] = (nominal @ change / (2 * step))[:3]
-    return derivatives
-
-
-def se3_log(transform):
-    phi = so3_log(transform[:3, :3])
-    return np.r_[np.linalg.solve(_left_jacobian(phi), transform[:3, 3]), phi]
-
-
-def _se3_log_batch(transforms):
-    """Evaluate se3_log on a stack of poses, preserving scalar rounding."""
-    phi = so3_log(transforms[:, :3, :3])
+def _left_jacobian_batch(phi):
     x, y, z = phi.T
     k = np.zeros((len(phi), 3, 3))
     k[:, 0, 1], k[:, 0, 2], k[:, 1, 2] = -z, y, -x
@@ -113,7 +76,42 @@ def _se3_log_batch(transforms):
     t = angle[~small]
     a[~small] = (1 - np.cos(t)) / np.float_power(t, 2)
     b[~small] = (t - np.sin(t)) / np.float_power(t, 3)
-    left = np.eye(3) + a[:, None, None] * k + (b[:, None, None] * k) @ k
+    return np.eye(3) + a[:, None, None] * k + (b[:, None, None] * k) @ k
+
+
+def se3_exp(xi):
+    xi = np.asarray(xi, dtype=float)
+    return pose(so3_exp(xi[3:]), _left_jacobian(xi[3:]) @ xi[:3])
+
+
+def se3_pose_derivatives(nominal, xi):
+    """Central differences of the first three rows of nominal @ se3_exp(xi).
+
+    Evaluate both endpoints of all six coordinates together. Preserve
+    subtraction before multiplication by the nominal transform.
+    """
+    xi = np.asarray(xi, dtype=float)
+    steps = np.cbrt(np.finfo(float).eps) * np.maximum(1.0, np.abs(xi))
+    delta = np.diag(steps)
+    endpoints = np.concatenate((xi + delta, xi - delta))
+    # The common bottom row cancels in every difference.
+    poses = np.zeros((12, 4, 4))
+    angles = endpoints[:, 3:]
+    poses[:, :3, :3] = so3_exp(angles)
+    poses[:, :3, 3:4] = _left_jacobian_batch(angles) @ endpoints[:, :3, None]
+    difference = nominal @ (poses[:6] - poses[6:])
+    return difference[:, :3, :] / (2 * steps[:, None, None])
+
+
+def se3_log(transform):
+    phi = so3_log(transform[:3, :3])
+    return np.r_[np.linalg.solve(_left_jacobian(phi), transform[:3, 3]), phi]
+
+
+def _se3_log_batch(transforms):
+    """Evaluate se3_log on a stack of poses, preserving scalar rounding."""
+    phi = so3_log(transforms[:, :3, :3])
+    left = _left_jacobian_batch(phi)
     # An explicit column works with both NumPy 1 and 2 batched solves.
     translation = np.linalg.solve(left, transforms[:, :3, 3:4])[:, :, 0]
     return np.concatenate((translation, phi), axis=1)

@@ -35,6 +35,52 @@ def test_frame_cache_reuses_only_matching_offsets_and_streams_above_budget(monke
                 np.testing.assert_array_equal(got[link], want[link])
 
 
+@pytest.mark.parametrize("count", [1, 3])
+def test_residual_only_defers_and_refreshes_the_jacobian(monkeypatch, count):
+    robot, surfaces, frames, nominal, _, _ = upper_problem()
+    rng = np.random.default_rng(301)
+    matches = []
+    for frame in frames[:count]:
+        groups = [
+            _MatchGroup(s.link, s.points[:9], s.normals[:9], rng.uniform(0.2, 0.9, (9, 3)))
+            for s in surfaces[:3]
+        ]
+        matches.append((frame, groups))
+    objective = _UpperObjective(
+        robot,
+        matches,
+        nominal,
+        0.001,
+        True,
+        encoder_sigma_rad=0.003,
+        estimate_depth_scale=True,
+        point_noise_model="axial",
+    )
+    x = rng.normal(0, 0.01, objective.layout.size)
+    objective.initialize_whitening(x)
+    expected = objective.fun(x)
+    expected_jacobian = objective.jac(x)
+    other = objective.fun(-x)
+    derivatives = upper.se3_pose_derivatives
+    calls = []
+
+    def record(*args):
+        calls.append(1)
+        return derivatives(*args)
+
+    monkeypatch.setattr(upper, "se3_pose_derivatives", record)
+    residual = objective.residual_only(x)
+    np.testing.assert_array_equal(residual, expected)
+    residual.fill(np.nan)
+    np.testing.assert_array_equal(objective.residual_only(x), expected)
+    assert not calls
+    np.testing.assert_array_equal(objective.jac(x), expected_jacobian)
+    np.testing.assert_array_equal(objective.residual_only(x), expected)
+    np.testing.assert_array_equal(objective.jac(x), expected_jacobian)
+    np.testing.assert_array_equal(objective.residual_only(-x), other)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("estimate_camera", [True, False])
 @pytest.mark.parametrize("estimate_scale", [True, False])
 @pytest.mark.parametrize("group_sizes", [(12,), (1, 3, 12)])
