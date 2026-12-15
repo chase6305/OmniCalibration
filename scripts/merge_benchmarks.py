@@ -112,6 +112,9 @@ def main():
         "render_cache_limits_mib": sorted(
             {limit for m in manifests for limit in m.get("render_cache_limits_mib", [0])}
         ),
+        "model_reuse_modes": sorted(
+            {mode for m in manifests for mode in m.get("model_reuse_modes", [False])}
+        ),
         "merged_from": [str(d) for d in args.directories],
         "merged_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "duplicate_checkpoints_ignored": duplicates,

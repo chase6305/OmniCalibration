@@ -1,8 +1,9 @@
 """Read existing robot assets without copying or changing the source directory."""
 
 import json
+import struct
 import xml.etree.ElementTree as ET
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,103 @@ from .reporting import environment_versions, file_sha256
 from .upper import DepthFrame, Surface, calibrate_upper, model_cloud
 
 
+def _standalone_mesh(path):
+    """Restrict source-based reuse to meshes with no external resources."""
+    suffix = path.suffix.lower()
+    if suffix == ".stl":
+        return True
+    if suffix != ".glb":
+        return False
+    # A GLB container may reference external buffers or images. Fall back to
+    # ordinary loading for extensions and unfamiliar or oversized headers.
+    with path.open("rb") as stream:
+        header = stream.read(20)
+        if len(header) != 20:
+            return False
+        magic, version, _, length, kind = struct.unpack("<4sIII4s", header)
+        if (magic, version, kind) != (b"glTF", 2, b"JSON") or length > 2**20:
+            return False
+        try:
+            chunk = stream.read(length)
+            if len(chunk) != length:
+                return False
+            data = json.loads(chunk)
+        except (ValueError, RecursionError):
+            return False
+    if not isinstance(data, dict) or data.get("extensionsUsed") or data.get("extensionsRequired"):
+        return False
+    for section in ("buffers", "images"):
+        resources = data.get(section, [])
+        if not isinstance(resources, list):
+            return False
+        if any(not isinstance(item, dict) or "uri" in item for item in resources):
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class _ModelKey:
+    urdf: Path
+    digest: str
+    links: tuple[str, ...]
+    geometry: str
+
+
+class ModelCache:
+    """Reuse meshes and triangle indices for one model in sequential calls.
+
+    A hit requires the same URDF, link order, resolved files and content
+    digests. The next model replaces the previous one. Use clear() to free
+    the geometry and search indices before the end of the batch.
+    """
+
+    def __init__(self):
+        self.hits = self.misses = 0
+        self._geometry = []
+        self.clear()
+
+    def clear(self):
+        """Release the retained model, leaving lifetime counters intact."""
+        for mesh, _ in self._geometry:
+            mesh._cache.clear()
+        self._geometry, self._files, self._sources = [], [], []
+        self._key = None
+
+    def _remember_geometry(self, surfaces):
+        # Each call draws fresh samples into new Surface objects.
+        self._geometry = [(s.mesh, s._triangle_index) for s in surfaces]
+
+    def _reuse(self, key, count, rng):
+        if self._key != key or any(
+            path.resolve() != resolved or file_sha256(resolved) != digest
+            for path, resolved, digest in self._files
+        ):
+            self.clear()
+            self.misses += 1
+            return None
+        self.hits += 1
+        surfaces = []
+        for link, (mesh, index) in zip(key.links, self._geometry, strict=True):
+            surface = _sample_mesh(link, mesh, count, rng)
+            surface._triangle_index = index
+            surfaces.append(surface)
+        return surfaces, [s.copy() for s in self._sources]
+
+    def _store(self, key, files, surfaces, sources):
+        # Confirm that the loader saw a stable input before allowing reuse.
+        if any(
+            digest != source["sha256"] or not _standalone_mesh(resolved)
+            for (_, resolved, digest), source in zip(files, sources, strict=True)
+        ):
+            return
+        if file_sha256(key.urdf) != key.digest:
+            return
+        self._files = files
+        self._sources = [s.copy() for s in sources]
+        self._remember_geometry(surfaces)
+        self._key = key
+
+
 def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometry="visual"):
     """Area-weighted triangle samples; honor URDF mesh scales and local origins.
 
@@ -21,10 +119,21 @@ def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometr
     resolver and is rejected explicitly. Scene-node transforms are loaded by
     trimesh's mesh conversion. No silhouette, occlusion, or sensor simulation.
     """
+    return _load_surfaces(urdf_path, links, samples_per_link, seed, geometry)
+
+
+def _load_surfaces(urdf_path, links, samples_per_link, seed, geometry="visual", *, cache=None):
     import trimesh
 
     rng = np.random.default_rng(seed)
     urdf_path = Path(urdf_path)
+    if cache is not None:
+        links = tuple(links)
+        key = _ModelKey(urdf_path.absolute(), file_sha256(urdf_path), links, geometry)
+        cached = cache._reuse(key, samples_per_link, rng)
+        if cached is not None:
+            return cached
+        files = []
     root = ET.parse(urdf_path).getroot()
     elements = {e.get("name"): e for e in root.findall("link")}
     surfaces, sources = [], []
@@ -39,7 +148,10 @@ def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometr
             filename = mesh_element.get("filename")
             if filename.startswith("package://"):
                 raise ValueError("Resolve package:// mesh paths before sampling")
-            path = (urdf_path.parent / filename).resolve()
+            original = urdf_path.parent / filename
+            path = original.resolve()
+            if cache is not None:
+                files.append((original, path, file_sha256(path)))
             mesh = trimesh.load(path, force="mesh", process=False)
             mesh.apply_scale(np.fromstring(mesh_element.get("scale", "1 1 1"), sep=" "))
             origin = element.find("origin")
@@ -66,6 +178,8 @@ def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometr
         else:
             mesh = trimesh.util.concatenate(meshes)
         surfaces.append(_sample_mesh(link, mesh, samples_per_link, rng))
+    if cache is not None:
+        cache._store(key, files, surfaces, sources)
     return surfaces, sources
 
 
@@ -87,21 +201,30 @@ def _sample_mesh(link, mesh, samples_per_link, rng):
     return Surface(link, points, mesh.face_normals[indices], mesh)
 
 
-def _fit_asset_surfaces(robot, surfaces, frames, camera_nominal, *, matching, **options):
+def _fit_asset_surfaces(
+    robot, surfaces, frames, camera_nominal, *, matching, model_cache=None, **options
+):
     """Release transient data on meshes loaded exclusively for this fit."""
-    # Sampling uses per-face areas and cross products that ICP never needs.
-    # Trimesh objects can survive until the next cyclic garbage collection.
-    # Keep only search inputs while fitting and release them on every exit.
+    # Drop temporary arrays before fitting. A reusable mesh also needs its
+    # areas for independent draws on the next call.
     keep = ("triangles", "face_normals", "bounds", "referenced_vertices")
+    retain = model_cache is not None and bool(model_cache._geometry)
+    if retain:
+        keep += ("area_faces",)
+    elif matching != "triangle":
+        keep = ()
     for surface in surfaces:
-        surface.mesh._cache.clear(exclude=keep if matching == "triangle" else ())
+        surface.mesh._cache.clear(exclude=keep)
     try:
         return calibrate_upper(
             robot, surfaces, frames, camera_nominal, matching=matching, **options
         )
     finally:
+        if retain:
+            # Triangle indices are built lazily on the first search.
+            model_cache._remember_geometry(surfaces)
         for surface in surfaces:
-            surface.mesh._cache.clear()
+            surface.mesh._cache.clear(exclude=keep if retain else ())
 
 
 def load_asset_config(config_path, asset_root=None):
@@ -255,6 +378,7 @@ def run_asset_demo(
     camera_perturbation=None,
     *,
     render_cache=None,
+    model_cache=None,
 ):
     if noise_m < 0 or frames_count < 2 or samples_per_link < 3:
         raise ValueError(
@@ -264,7 +388,7 @@ def run_asset_demo(
     links = config["surface_links"].copy()
     if include_anchor:
         links += config.get("anchor_links", [])
-    surfaces, sources = sample_urdf_surfaces(urdf, links, samples_per_link, seed)
+    surfaces, sources = _load_surfaces(urdf, links, samples_per_link, seed, cache=model_cache)
     observation_surfaces = surfaces
     if independent_sampling:
         # Independent draws need a separate random stream. Both clouds
@@ -501,6 +625,7 @@ def run_asset_demo(
         camera_nominal,
         estimate_camera=estimate_camera,
         estimate_depth_scale=estimate_depth_scale,
+        model_cache=model_cache,
         matching=matching,
         trim_fraction=trim_fraction,
         outer_iterations=outer_iterations,
@@ -640,6 +765,7 @@ def calibrate_dataset(
     camera_translation_sigma_limit_m=None,
     camera_rotation_sigma_limit_deg=None,
     depth_scale_sigma_limit_pct=None,
+    model_cache=None,
 ):
     """Estimate from observations alone; optional dataset truth is never loaded."""
     from .dataset import load_dataset
@@ -658,7 +784,7 @@ def calibrate_dataset(
         for frame in dataset.frames
     ]
     links = config["surface_links"] + (config.get("anchor_links", []) if include_anchor else [])
-    surfaces, sources = sample_urdf_surfaces(urdf, links, samples_per_link)
+    surfaces, sources = _load_surfaces(urdf, links, samples_per_link, 7, cache=model_cache)
     if any(
         v is not None
         for v in (
@@ -696,6 +822,7 @@ def calibrate_dataset(
         frames,
         dataset.camera_nominal,
         sigma=residual_sigma_m,
+        model_cache=model_cache,
         matching=matching,
         estimate_camera=estimate_camera,
         estimate_depth_scale=estimate_depth_scale,

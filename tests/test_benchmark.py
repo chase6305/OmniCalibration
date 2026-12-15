@@ -116,7 +116,8 @@ def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monke
     monkeypatch.setattr(benchmark, "run_asset_demo", run)
     parts = [tmp_path / "a", tmp_path / "b"]
     for seed, part in zip((7, 8), parts, strict=True):
-        batch(part, "--case", "one", "--seeds", str(seed), "--render-cache-mib", str(seed))
+        flags = ["--reuse-model"] if seed == 7 else []
+        batch(part, "--case", "one", "--seeds", str(seed), "--render-cache-mib", str(seed), *flags)
     joined = tmp_path / "joined"
     monkeypatch.setattr(sys, "argv", ["merge", *map(str, parts), "--output", str(joined)])
     merge_benchmarks.main()
@@ -140,6 +141,7 @@ def test_resume_merged_shards_only_runs_missing_cases_and_preserves_errors(monke
     summary = json.loads((joined / "summary.json").read_text())
     assert summary["completed_runs"] == summary["planned_runs"] == 4
     assert summary["render_cache_limits_mib"] == [0, 7, 8]
+    assert summary["model_reuse_modes"] == [False, True]
     assert summary["merged_from"] == [str(path) for path in parts]
 
     monkeypatch.setattr(sys, "argv", ["benchmark", "--output", str(joined), "--summarize-only"])
@@ -164,9 +166,11 @@ def test_resume_reads_each_checkpoint_once_and_keeps_plan_order(monkeypatch, tmp
     output = tmp_path / "batch"
     runs = output / "runs"
     fits = []
+    caches = []
 
     def fit(path, *, seed, **kwargs):
         fits.append(seed)
+        caches.append(kwargs["model_cache"])
         return {
             "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
             "joint_names": ["j"],
@@ -180,8 +184,10 @@ def test_resume_reads_each_checkpoint_once_and_keeps_plan_order(monkeypatch, tmp
 
     args = ["benchmark", "--plan", str(plan), "--output", str(output)]
     monkeypatch.setattr(benchmark, "run_asset_demo", fit)
-    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(sys, "argv", [*args, "--reuse-model"])
     benchmark.main()
+    assert isinstance(caches[0], benchmark.ModelCache)
+    assert caches[0] is caches[1] is caches[2]
     next(runs.glob("*__seed_1__*.json")).unlink()
     cached = sorted(runs.glob("*.json"))
     reads, summaries = [], []
@@ -208,6 +214,8 @@ def test_resume_reads_each_checkpoint_once_and_keeps_plan_order(monkeypatch, tmp
     benchmark.main()
     assert reads == cached
     assert fits == [3, 1, 2, 1]
+    assert caches[-1] is None
+    assert json.loads((output / "manifest.json").read_text())["model_reuse_modes"] == [False, True]
     assert [s["runs"] for s in summaries] == [2, 3]
     assert summaries[0]["max_joint_error_deg"]["mean"] == pytest.approx(0.02)
     assert summaries[1]["max_joint_error_deg"]["median"] == pytest.approx(0.02)

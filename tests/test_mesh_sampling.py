@@ -1,6 +1,9 @@
 """Geometry reuse must preserve areas, normal conventions and independent sampling."""
 
+import gc
 import json
+import struct
+import weakref
 
 import numpy as np
 import pytest
@@ -8,6 +11,7 @@ import pytest
 from omnicalib import assets
 from omnicalib.dataset import load_dataset
 from omnicalib.geometry import inverse, transform_points
+from omnicalib.reporting import json_safe
 
 trimesh = pytest.importorskip("trimesh")
 
@@ -103,3 +107,95 @@ def test_transient_mesh_cache_released_even_after_fit_error(tmp_path, monkeypatc
         assets._fit_asset_surfaces(robot, surfaces, [], np.eye(4), matching="triangle")
     assert "triangles" not in mesh._cache
     np.testing.assert_array_equal(mesh.triangles, original)
+
+
+def test_reuse_keeps_the_index_but_uses_new_draws_and_unmodified_sources(tmp_path):
+    pytest.importorskip("rtree")
+    config = arm_fixture(tmp_path)
+    cache = assets.ModelCache()
+    options = dict(
+        frames_count=3,
+        matching="triangle",
+        independent_sampling=True,
+        observation_mesh_scale=1.003,
+        estimate_camera=False,
+        outer_iterations=3,
+    )
+    first = assets.run_asset_demo(config, model_cache=cache, seed=5, **options)
+    first["mesh_sources"][0]["sha256"] = "modified by caller"
+    index = weakref.ref(cache._geometry[0][1])
+    expected = assets.run_asset_demo(config, seed=9, samples_per_link=85, **options)
+    actual = assets.run_asset_demo(
+        config, seed=9, samples_per_link=85, model_cache=cache, **options
+    )
+    assert cache._geometry[0][1] is index()
+    assert (cache.hits, cache.misses) == (1, 1)
+    assert json_safe(actual) == json_safe(expected)
+    cache.clear()
+    gc.collect()
+    assert index() is None
+
+
+@pytest.mark.parametrize("change", ["urdf", "mesh", "symlink", "order"])
+def test_model_cache_reloads_changed_inputs(tmp_path, change):
+    arm_fixture(tmp_path)
+    urdf = tmp_path / "arm.urdf"
+    urdf.write_text(
+        urdf.read_text().replace(
+            "</robot>",
+            '<link name="other"><visual><geometry><mesh filename="arm.stl"/></geometry>'
+            "</visual></link></robot>",
+        )
+    )
+    mesh = tmp_path / "arm.stl"
+    if change == "symlink":
+        original = mesh.rename(tmp_path / "original.stl")
+        mesh.symlink_to(original)
+    links = ["arm", "other"]
+    cache = assets.ModelCache()
+    assets._load_surfaces(urdf, links, 10, 2, cache=cache)
+    if change == "urdf":
+        urdf.write_text(urdf.read_text().replace("<visual>", '<visual><origin xyz="0 0 1"/>'))
+    elif change == "mesh":
+        trimesh.creation.box().export(mesh)
+    elif change == "symlink":
+        alternate = tmp_path / "alternate.stl"
+        alternate.write_bytes(mesh.read_bytes())
+        mesh.unlink()
+        mesh.symlink_to(alternate)
+    else:
+        links.reverse()
+    actual, sources = assets._load_surfaces(urdf, links, 10, 2, cache=cache)
+    expected, fresh_sources = assets.sample_urdf_surfaces(urdf, links, 10, 2)
+    assert (cache.hits, cache.misses) == (0, 2)
+    assert sources == fresh_sources
+    for surface, reference in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(surface.points, reference.points)
+        np.testing.assert_array_equal(surface.normals, reference.normals)
+
+
+def test_external_resources_and_unrecognized_meshes_skip_reuse(tmp_path):
+    path = tmp_path / "arm.glb"
+
+    def check(header):
+        data = json.dumps(header).encode()
+        data += b" " * (-len(data) % 4)
+        path.write_bytes(
+            struct.pack("<4sIII4s", b"glTF", 2, 20 + len(data), len(data), b"JSON") + data
+        )
+        return assets._standalone_mesh(path)
+
+    assert check({"buffers": [{"byteLength": 64}]})
+    assert not check({"buffers": [{"uri": "arm.bin"}]})
+    assert not check({"images": [{"uri": "arm.png"}]})
+    assert not check({"extensionsUsed": ["unrecognized"]})
+    path.write_bytes(b"truncated")
+    assert not assets._standalone_mesh(path)
+    arm_fixture(tmp_path)
+    urdf = tmp_path / "arm.urdf"
+    urdf.write_text(urdf.read_text().replace("arm.stl", "arm.obj"))
+    trimesh.creation.box().export(tmp_path / "arm.obj")
+    cache = assets.ModelCache()
+    for _ in range(2):
+        assets._load_surfaces(urdf, ["arm"], 10, 2, cache=cache)
+    assert cache.hits == 0 and not cache._geometry

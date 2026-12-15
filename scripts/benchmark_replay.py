@@ -48,6 +48,10 @@ def main():
     parser.add_argument("--asset-root", type=Path, required=True)
     parser.add_argument("--mode", choices=("left", "right", "dual"), required=True)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument(
+        "--reuse-model", action="store_true",
+        help="Reuse verified geometry in the candidate only, starting with an empty cache",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.repeats < 1:
@@ -66,6 +70,7 @@ def main():
     dataset_hash = file_sha256(dataset)
     fingerprint = source_fingerprint(root / "omnicalib")
     options = {"trim_start_iteration": 2, "uncertainty_step_fraction": 0.05, "step_relaxation": 0.5}
+    cache = assets.ModelCache() if args.reuse_model else None
     timings = {"baseline": [], "optimized": []}
     gc_policy = {
         "automatic_enabled": gc.isenabled(),
@@ -80,6 +85,7 @@ def main():
             "candidate_source_sha256": fingerprint, "dataset_sha256": dataset_hash,
             "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
             "solver_options": options, "repeats": args.repeats,
+            "candidate_model_reuse": args.reuse_model,
             "environment": environment_versions(), "execution_policy": policy,
             "garbage_collection": gc_policy,
         })
@@ -90,11 +96,12 @@ def main():
                 implementations.reverse()
             reports = {}
             for name, implementation in implementations:
+                extra = {"model_cache": cache} if name == "optimized" and cache is not None else {}
                 gc.collect()
                 started = time.perf_counter()
                 result = implementation.calibrate_dataset(
                     config, dataset, asset_root=args.asset_root.resolve(),
-                    outer_iterations=30, solver_options=options,
+                    outer_iterations=30, solver_options=options, **extra,
                 )
                 elapsed = time.perf_counter() - started
                 timings[name].append(elapsed)
@@ -127,6 +134,8 @@ def main():
         "execution_policy": policy,
         "garbage_collection": gc_policy,
     }
+    if cache is not None:
+        report["candidate_model_cache"] = {"hits": cache.hits, "misses": cache.misses}
     write_json(artifact_root / "summary.json", report)
     write_json(args.output, report)
     print(json.dumps(report, indent=2))

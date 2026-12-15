@@ -41,6 +41,10 @@ import trimesh
 
 config, dataset, assets, output = map(Path, sys.argv[1:5])
 collect_each, repeats = sys.argv[5] == '1', int(sys.argv[6])
+options = {}
+if sys.argv[7] == '1':
+    from omnicalib.assets import ModelCache
+    options['model_cache'] = ModelCache()
 assert Path(calibrate_dataset.__code__.co_filename).resolve().parent == Path.cwd() / 'omnicalib'
 
 def snapshot():
@@ -60,13 +64,18 @@ for repeat in range(repeats):
     started = time.perf_counter()
     result = calibrate_dataset(config, dataset, asset_root=assets, outer_iterations=30,
         solver_options={'trim_start_iteration': 2, 'uncertainty_step_fraction': 0.05,
-                        'step_relaxation': 0.5})
+                        'step_relaxation': 0.5}, **options)
     elapsed = time.perf_counter() - started
     records.append({'repeat': repeat + 1, 'collected_before_call': collected,
                     'before': before, 'after': snapshot(), 'elapsed_seconds': elapsed})
     reports.append(result)
     print(output.name, 'repeat', repeat + 1, json.dumps(records[-1]), file=sys.stderr, flush=True)
 before_cleanup = snapshot()
+model_cache = {}
+if options:
+    cache = options['model_cache']
+    model_cache = {'model_cache': {'hits': cache.hits, 'misses': cache.misses}}
+    cache.clear()
 collected = gc.collect()
 after_cleanup = snapshot()
 peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
@@ -77,7 +86,7 @@ for repeat, report in enumerate(reports, 1):
     normalized.pop('elapsed_s', None)
     normalized.pop('render_seconds', None)
     hashes.append(hashlib.sha256(json.dumps(normalized, sort_keys=True, allow_nan=False).encode()).hexdigest())
-print(json.dumps({'garbage_collection': policy, 'initial': initial, 'records': records,
+print(json.dumps({**model_cache, 'garbage_collection': policy, 'initial': initial, 'records': records,
                   'before_final_cleanup': before_cleanup, 'collected_final': collected,
                   'after_final_cleanup': after_cleanup, 'peak_rss_bytes': peak,
                   'startup_peak_rss_bytes': startup_peak, 'normalized_report_hashes': hashes}))
@@ -91,6 +100,10 @@ def main():
     parser.add_argument("--asset-root", type=Path, required=True)
     parser.add_argument("--mode", choices=("left", "right", "dual"), default="left")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument(
+        "--reuse-model", action="store_true",
+        help="Reuse verified geometry in candidate workers, clearing it before final collection",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -121,6 +134,7 @@ def main():
             "candidate_source_sha256": fingerprint, **inputs, "mode": args.mode,
             "repeats": args.repeats, "environment": environment_versions(),
             "execution_policy": policy,
+            "candidate_model_reuse": args.reuse_model,
             "benchmark_script_sha256": file_sha256(__file__),
             "method": "Four independent workers from a lightweight launcher; raw reports retained until after memory snapshots; explicit full collection initially in every worker; optional full collection before each API call",
         }
@@ -133,7 +147,8 @@ def main():
                 label = name + ("_gc" if collect_each else "_default")
                 destination = directory / label
                 arguments = [str(config), str(dataset), str(args.asset_root.resolve()),
-                             str(destination.resolve()), str(int(collect_each)), str(args.repeats)]
+                             str(destination.resolve()), str(int(collect_each)), str(args.repeats),
+                             str(int(name == "optimized" and args.reuse_model))]
                 row = json.loads(_isolated_python(WORKER, arguments, source, environment))
                 row["source_sha256"] = source_hash
                 measurements[label] = row

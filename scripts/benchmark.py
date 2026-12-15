@@ -19,7 +19,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np
 
-from omnicalib.assets import run_asset_demo
+from omnicalib.assets import ModelCache, run_asset_demo
 from omnicalib.proximity import triangle_backend
 from omnicalib.render import DepthNoise, RenderCache
 from omnicalib.reporting import environment_versions, file_sha256, write_json
@@ -243,6 +243,10 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--asset-root", type=Path)
     parser.add_argument(
+        "--reuse-model", action="store_true",
+        help="Keep one verified model and its triangle indices between fits in this process",
+    )
+    parser.add_argument(
         "--render-cache-mib", type=int, default=0,
         help="Reuse clean images in this process up to this many MiB of pixel arrays (default 0)",
     )
@@ -275,12 +279,14 @@ def main():
         return
     plan = json.loads(args.plan.read_text())
     cache = RenderCache(args.render_cache_mib * 1024**2) if args.render_cache_mib else None
+    model_cache = ModelCache() if args.reuse_model else None
     seeds = plan["seeds"] if args.seeds is None else args.seeds
     fingerprint = source_fingerprint(root)
     manifest = {
         "source_sha256": fingerprint,
         "triangle_backend": triangle_backend(),
         "render_cache_limits_mib": [args.render_cache_mib],
+        "model_reuse_modes": [args.reuse_model],
         "plan": plan,
         "seeds": seeds,
         "environment": environment_versions(),
@@ -318,6 +324,9 @@ def main():
         manifest = {**previous, **manifest}
         manifest["render_cache_limits_mib"] = sorted(
             set(previous.get("render_cache_limits_mib", [0])) | {args.render_cache_mib}
+        )
+        manifest["model_reuse_modes"] = sorted(
+            set(previous.get("model_reuse_modes", [False])) | {args.reuse_model}
         )
         manifest["started_utc"] = previous["started_utc"]
         manifest["resumed_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -406,7 +415,7 @@ def main():
                 call_settings.setdefault("asset_root", input_config["asset_root"])
                 result = run_asset_demo(
                     input_config["snapshot"], seed=seed, depth_noise=noise,
-                    render_cache=cache, **call_settings,
+                    render_cache=cache, model_cache=model_cache, **call_settings,
                 )
                 if result["urdf_sha256"] != input_config["urdf_sha256"]:
                     raise RuntimeError("Input URDF changed during benchmark")
@@ -434,6 +443,11 @@ def main():
                 "planned_runs": total,
                 "groups": summary.groups(),
             },
+        )
+    if model_cache is not None:
+        print(
+            f"Model cache in this process had {model_cache.hits} hits "
+            f"and {model_cache.misses} misses"
         )
     if cache is not None:
         print(
