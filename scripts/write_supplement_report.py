@@ -67,6 +67,33 @@ def label(name):
     )
 
 
+def _study_rows(base):
+    """Use the portable CSV values for the figures, retaining no fit histories."""
+    rows, points = [], {}
+    for path in sorted((base / "runs").glob("*.json")):
+        record = json.loads(path.read_text())
+        assert "result" in record, f"Exceptional {base.name}; revise the report explicitly"
+        r = record["result"]
+        if base.name == "point_budget_complete":
+            used = np.mean([f["used_points"] for f in r["visibility"]])
+            points.setdefault(record["case"], []).append(used)
+        rows.append(
+            {
+                "case": record["case"],
+                "seed": record["seed"],
+                "expected_observable": record.get("expected_observable", True),
+                "accepted": r["proposal"]["block_supported"],
+                "max_joint_error_deg": r["max_joint_error_deg"],
+                "rms_joint_error_deg": r["rms_joint_error_deg"],
+                "rank": r["diagnostics"]["rank"],
+                "parameters": r["diagnostics"]["parameters"],
+                "iterations": len(r["history"]),
+                "elapsed_s": r["elapsed_s"],
+            }
+        )
+    return rows, points
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("outputs/round2"))
@@ -85,11 +112,9 @@ def main():
         base = args.root / directory
         summary = json.loads((base / "summary.json").read_text())
         assert summary["completed_runs"] == summary["planned_runs"], f"Incomplete {directory}"
-        records = [json.loads(p.read_text()) for p in sorted((base / "runs").glob("*.json"))]
-        assert all("result" in row for row in records), (
-            f"Exceptional {directory}; revise the report explicitly"
-        )
-        loaded[directory] = records
+        rows, points = _study_rows(base)
+        if directory in ("quadratic_holdout_complete", "point_budget_complete"):
+            loaded[directory] = rows
         portable[directory] = {
             k: summary[k]
             for k in ["source_sha256", "plan", "seeds", "completed_runs", "planned_runs", "groups"]
@@ -138,35 +163,14 @@ def main():
                 "|---|---:|---:|",
             ]
             for case in summary["plan"]["cases"]:
-                rows = [r["result"] for r in records if r["case"] == case["id"]]
-                points = np.mean(
-                    [np.mean([f["used_points"] for f in r["visibility"]]) for r in rows]
-                )
-                lines.append(
-                    f"| {label(case['id'])} | {points:.1f} | {np.mean([r['elapsed_s'] for r in rows]):.2f} |"
-                )
+                mean_points = np.mean(points.get(case["id"], []))
+                elapsed = np.mean([r["elapsed_s"] for r in rows if r["case"] == case["id"]])
+                lines.append(f"| {label(case['id'])} | {mean_points:.1f} | {elapsed:.2f} |")
             lines += [
                 "",
                 "增加点数减少独立深度误差，却不能把同一帧的编码器读数变成许多独立测量。当前模型也没有包含跨帧时间漂移或所有几何失配。",
                 "",
             ]
-        rows = []
-        for record in records:
-            r = record["result"]
-            rows.append(
-                {
-                    "case": record["case"],
-                    "seed": record["seed"],
-                    "expected_observable": record.get("expected_observable", True),
-                    "accepted": r["proposal"]["block_supported"],
-                    "max_joint_error_deg": r["max_joint_error_deg"],
-                    "rms_joint_error_deg": r["rms_joint_error_deg"],
-                    "rank": r["diagnostics"]["rank"],
-                    "parameters": r["diagnostics"]["parameters"],
-                    "iterations": len(r["history"]),
-                    "elapsed_s": r["elapsed_s"],
-                }
-            )
         output = args.docs / "results" / f"{directory}.csv"
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", newline="") as stream:
@@ -189,14 +193,14 @@ def main():
     fig, axes = plt.subplots(1, 2, figsize=(10.5, 4), constrained_layout=True)
     summary = portable["quadratic_holdout_complete"]["groups"]
     for i, (name, color) in enumerate(zip(names, colors, strict=True)):
-        rows = [r["result"] for r in quad if r["case"] == name]
+        rows = [r for r in quad if r["case"] == name]
         for j, r in enumerate(rows):
             axes[0].scatter(
                 i + (j - (len(rows) - 1) / 2) * 0.008,
                 r["max_joint_error_deg"],
                 s=22,
                 c=color,
-                marker="o" if r["proposal"]["block_supported"] else "x",
+                marker="o" if r["accepted"] else "x",
                 alpha=0.75,
             )
         axes[0].plot(
@@ -228,7 +232,7 @@ def main():
         axes[0].plot(counts, means, c=color, marker="o", label=label_text)
         axes[1].plot(counts, coverage, c=color, marker="o", label=label_text)
         for n, name in zip(counts, names, strict=True):
-            data = [r["result"]["max_joint_error_deg"] for r in point if r["case"] == name]
+            data = [r["max_joint_error_deg"] for r in point if r["case"] == name]
             axes[0].scatter(
                 np.array([n] * len(data)) * np.linspace(0.96, 1.04, len(data)),
                 data,
