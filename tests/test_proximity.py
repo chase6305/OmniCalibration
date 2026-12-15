@@ -105,6 +105,75 @@ def test_cached_intersections_recheck_hits_misses_and_face_ties(monkeypatch):
             np.testing.assert_array_equal(got, want)
 
 
+def test_partial_cache_rechecks_only_uncovered_observations(monkeypatch):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from omnicalib import proximity
+
+    index = TriangleIndex(trimesh.creation.box(), backend="rtree")
+    cache = CandidateCache(32 * 1024)
+    points = np.random.default_rng(411).uniform(-0.2, 0.2, (100, 3))
+    points[:, 2] = 0.5
+    points[::5, 2] = 0.0  # interleave rows with no face intersections
+    best = np.ones(len(points))
+    limits = np.full(len(points), 0.0002)
+    old = limits.copy()
+    old[[7, 21]] = -1
+    moved = points.copy()
+    moved[11, 0] += 0.01  # still on the box but beyond the cached padding
+    moved[12, 2] -= 0.00035  # inside the padding but outside the current radius
+    limits[[2, 6, 16, 35, 63, 90]] = -1
+    subset = limits.copy()
+    subset[30:45] = -1
+    inputs = [(points, old), (moved, limits), (moved, subset)]
+    expected = [index.improvements(p, best, r) for p, r in inputs]
+    calls = []
+    original = proximity.intersection_batches
+
+    def record(tree, boxes, budget, **kwargs):
+        calls.append(len(boxes))
+        yield from original(tree, boxes, budget, **kwargs)
+
+    monkeypatch.setattr(proximity, "intersection_batches", record)
+    for (p, r), reference in zip(inputs, expected, strict=True):
+        actual = index.improvements(p, best, r, cache=cache)
+        for got, want in zip(actual, reference, strict=True):
+            np.testing.assert_array_equal(got, want)
+        entry = cache._entries[index]
+        arrays = (entry.rows, entry.boxes, entry.counts, entry.faces)
+        assert sum(a.nbytes for a in arrays) + cache._remaining == 32 * 1024
+    assert calls == [98, 3]  # rows 7, 11, 21 change, then only rows disappear
+
+
+def test_partial_cache_overflow_streams_complete_groups_and_releases_entry(monkeypatch):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from omnicalib import proximity
+
+    mesh = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+        faces=[[0, 1, 2], [2, 1, 0]],
+        process=False,
+    )
+    index = TriangleIndex(mesh, backend="rtree")
+    points = np.tile([[0.25, 0.25, 0]], (51, 1))
+    best = np.ones(len(points))
+    limits = np.zeros(len(points))
+    cache = CandidateCache(8192)
+    monkeypatch.setattr(proximity, "_PROJECTION_BATCH_PAIRS", 101)
+    best[17] = 0
+    index.improvements(points, best, limits, cache=cache)
+    assert len(cache._entries[index].faces) == 100
+    best[17] = 1  # the two extra faces cannot fit alongside the retained 100
+    expected = index.improvements(points, best, limits)
+    actual = index.improvements(points, best, limits, cache=cache)
+    np.testing.assert_array_equal(actual[0], np.arange(51))
+    np.testing.assert_array_equal(actual[3], np.zeros(51, dtype=int))
+    for got, want in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert not cache._entries and cache._remaining == 8192
+
+
 @pytest.mark.parametrize("pair_budget", [1, 11, 65536])
 def test_cached_query_matches_streaming_under_pair_and_memory_limits(monkeypatch, pair_budget):
     trimesh = pytest.importorskip("trimesh")

@@ -16,7 +16,7 @@ from scipy.spatial import cKDTree
 from ._rtree import intersection_batches, triangle_tree
 
 _PROJECTION_BATCH_PAIRS = 16384
-_MIN_CACHE_ROWS = 64
+_MIN_CACHE_ROWS = 24
 _CACHE_PADDING_M = 0.0005
 
 
@@ -87,10 +87,12 @@ class _Neighborhood:
     boxes: np.ndarray
     faces: np.ndarray
     counts: np.ndarray
+    rows: np.ndarray | None = None
 
     @property
     def nbytes(self):
-        return self.boxes.nbytes + self.faces.nbytes + self.counts.nbytes
+        ids = 0 if self.rows is None else self.rows.nbytes
+        return self.boxes.nbytes + self.faces.nbytes + self.counts.nbytes + ids
 
     def covers(self, boxes):
         return (
@@ -98,6 +100,31 @@ class _Neighborhood:
             and (self.boxes[:, :3] <= boxes[:, :3]).all()
             and (self.boxes[:, 3:] >= boxes[:, 3:]).all()
         )
+
+    def reusable(self, boxes, rows):
+        # ICP can add or drop observations between calls. Their sorted row
+        # numbers identify potential matches. The entire current query box
+        # must also fit the previous one.
+        prior = np.searchsorted(self.rows, rows)
+        np.minimum(prior, len(self.rows) - 1, out=prior)
+        saved = self.boxes[prior]
+        keep = (self.rows[prior] == rows) & np.all(
+            (saved[:, :3] <= boxes[:, :3]) & (saved[:, 3:] >= boxes[:, 3:]), axis=1
+        )
+        return keep, prior[keep]
+
+    def merge(self, keep, prior, padded, faces, counts):
+        """Interleave complete face groups in the new observation order."""
+        padded[keep] = self.boxes[prior]
+        combined = np.empty(len(keep), dtype=int)
+        combined[keep], combined[~keep] = self.counts[prior], counts
+        groups = np.repeat(keep, combined)
+        selected = np.zeros(len(self.counts), dtype=bool)
+        selected[prior] = True
+        result = np.empty(len(groups), dtype=self.faces.dtype)
+        result[groups] = self.faces[np.repeat(selected, self.counts)]
+        result[~groups] = faces
+        return result, combined
 
     def clip(self, triangles, boxes):
         """Recover the exact inclusive intersections inside the cached boxes."""
@@ -116,16 +143,17 @@ class _Neighborhood:
 class CandidateCache:
     """Bounded, per-frame reuse of R-tree candidates across ICP iterations.
 
-    Each static mesh can retain one complete batch. Padding affects cache
-    hits only. Both fresh and reused batches are clipped to the current
-    query boxes before projection, including groups with no intersections.
+    Each static mesh can retain one complete batch. With ICP row IDs, a
+    partial hit only needs new intersections for uncovered observations.
+    Both fresh and reused batches are clipped to the current query boxes
+    before projection, including groups with no intersections.
     """
 
     def __init__(self, max_bytes):
         self._remaining = max_bytes
         self._entries = {}
 
-    def lookup(self, index, boxes, max_pairs):
+    def lookup(self, index, boxes, max_pairs, rows=None):
         if len(boxes) < _MIN_CACHE_ROWS:
             return None
         previous = self._entries.get(index)
@@ -138,18 +166,38 @@ class CandidateCache:
         # Only attempt to retain a complete batch. If the padded search
         # overflows, stream the original, smaller boxes as usual.
         available = self._remaining - boxes.nbytes - len(boxes) * np.dtype(int).itemsize
+        if rows is not None:
+            available -= rows.nbytes
         capacity = min(max_pairs, available // np.dtype(np.int64).itemsize)
         if capacity < 1:
             return None
         padded = boxes.copy()
         padded[:, :3] -= _CACHE_PADDING_M
         padded[:, 3:] += _CACHE_PADDING_M
-        batches = intersection_batches(index.triangle_tree, padded, capacity, complete_only=True)
-        batch = next(batches, None)
-        if batch is None:
-            return None
-        _, faces, counts = batch
-        entry = _Neighborhood(padded, faces, counts)
+        requests = padded
+        reuse = None
+        if previous is not None and previous.rows is not None and rows is not None:
+            keep, prior = previous.reusable(boxes, rows)
+            # Avoid a merge for just a handful of reusable observations.
+            if len(prior) >= _MIN_CACHE_ROWS // 2:
+                retained = int(previous.counts[prior].sum())
+                if retained < capacity:
+                    capacity -= retained
+                    reuse = keep, prior
+                    requests = padded[~keep]
+        if len(requests):
+            batches = intersection_batches(
+                index.triangle_tree, requests, capacity, complete_only=True
+            )
+            batch = next(batches, None)
+            if batch is None:
+                return None
+            _, faces, counts = batch
+        else:
+            faces = counts = np.empty(0, dtype=np.int64)
+        if reuse is not None:
+            faces, counts = previous.merge(*reuse, padded, faces, counts)
+        entry = _Neighborhood(padded, faces, counts, rows)
         self._entries[index] = entry
         self._remaining -= entry.nbytes
         return entry
@@ -208,8 +256,8 @@ class TriangleIndex:
         candidate = np.flatnonzero((lower < best) & (lower <= limits))
         if not len(candidate):
             return None
-        closest, distances, ids = self.query(
-            points[candidate], np.minimum(best[candidate], limits[candidate]), cache=cache
+        closest, distances, ids = self._rtree_query(
+            points[candidate], np.minimum(best[candidate], limits[candidate]), cache, candidate
         )
         # Box overlap alone does not guarantee a projection within the radius.
         better = (distances < best[candidate]) & (distances <= limits[candidate])
@@ -243,7 +291,9 @@ class TriangleIndex:
                 tol.zero,
             )
             return _native_arrays(closest, squared, ids)
+        return self._rtree_query(points, limits, cache)
 
+    def _rtree_query(self, points, limits, cache, source_rows=None):
         if limits is None:
             radii = self.vertex_tree.query(points)[0]
         else:
@@ -257,7 +307,10 @@ class TriangleIndex:
         result = np.full_like(points, np.nan)
         distances = np.full(len(points), np.inf)
         triangle_ids = np.full(len(points), -1, dtype=int)
-        cached = cache.lookup(self, boxes, _PROJECTION_BATCH_PAIRS) if cache is not None else None
+        cached = (
+            cache.lookup(self, boxes, _PROJECTION_BATCH_PAIRS, source_rows)
+            if cache is not None else None
+        )
         if cached is None:
             batches = intersection_batches(self.triangle_tree, boxes, _PROJECTION_BATCH_PAIRS)
         else:
