@@ -128,7 +128,9 @@ then compare them without merging their different source fingerprints:
 The comparison requires the same complete plan, seeds, and environment. It
 checks every run field exactly, including the entire solver history and input
 hashes, except the source fingerprint and the result's `elapsed_s` and
-`render_seconds`. A numerical change, missing record, changed schema, or exception
+`render_seconds`. Each pair is read in case and seed order. For out-of-order
+records the comparator keeps paths and checks the source and identity again
+when reading them. A numerical change, missing record, changed schema, or exception
 record prevents a passing comparison. Matching these runs is regression evidence
 for the chosen inputs, not a proof for all possible data.
 

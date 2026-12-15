@@ -4,8 +4,9 @@
 
 | 目的 | 计划 | 规模 | 结果目录（相对仓库） |
 |---|---|---:|---|
-| [精确 ICP 双后端回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 每个后端 56 | `outputs/refine_20261215/{candidate56,fallback56}` |
-| [交替回放和无缓存渲染](results/icp_acceleration.json) | `scripts/benchmark_{replay,render}.py` | 回放 60 对，渲染 12 对 | `outputs/refine_20261215` |
+| [精确 ICP 双后端回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 每个后端 56 | `outputs/icp_gate_20261215/{candidate56,fallback56}` |
+| [原生后端历史回归](ICP_SEARCH.md#additional-historical-comparisons) | `configs/benchmark_final.json`、`configs/benchmark_budget_v032.json` | 240 和 64 | `outputs/icp_gate_20261215/{candidate240,candidate64}` |
+| [交替回放和无缓存渲染](results/icp_acceleration.json) | `scripts/benchmark_{replay,render}.py` | 回放 114 对，渲染 12 对 | `outputs/icp_gate_20261215` |
 | [首轮 R 树版本交替回放计时](results/icp_search.json) | `scripts/benchmark_replay.py` | 18 对 | `outputs/replay_20261215` |
 | v0.3.2 预算与异常后续验证 | `configs/benchmark_budget_v032.json` | 64 | `outputs/budget_v032_complete` |
 | v0.3.1 续算独立验证 | `configs/benchmark_continuation_final_v031.json` | 28 | `outputs/continuation_final_complete` |
@@ -53,6 +54,10 @@ v0.3.2 的 64 次结果见 [预算验证](BUDGET_v032.md)，v0.3.1 的续算对�
 合并器拒绝不同数值源码、运行环境、计划、配置或 URDF。合并后的清单只记录一套依赖版本，环境不同的分片请分别保留。审计器核对严格 JSON、唯一键、冻结源码与配置、引用的资产、参数布局、物理单位协方差、残差汇总、终止状态与整组接受条件。审计通过表示记录内部一致，不证明实机精度。
 
 运行、合并和 `--summarize-only` 重算时，脚本逐条读取记录，只保留统计所需的计数和数值样本。每次发布检查点只重新计算有新增记录的场景。中位数和 95 分位数仍使用完整的有效样本。每次求解的协方差、迭代历史和异常详情可在 `runs/` 查看。
+
+对照两个版本时，先各自审计完整批次，再用 [`compare_benchmarks.py`](../scripts/compare_benchmarks.py) 按场景和种子逐对核对。脚本从 JSON 读取记录身份，遇到乱序记录只暂存路径，轮到该记录时重新核实身份和源码指纹。对照只排除源码指纹、求解耗时和渲染耗时。异常记录、重复记录或缺失样本都会阻止对照通过。
+
+Git 归档只含源码。用 [`benchmark_replay.py`](../scripts/benchmark_replay.py) 比较两个原生版本时，需要用 `--baseline-extension` 指定从基线提交构建的可信扩展。脚本核对基线实际加载的二进制摘要，并在 `execution_policy` 中分别记录两端的搜索后端。[复现命令](ICP_SEARCH.md#reproduce-the-measurements) 包含独立构建和交替回放步骤。
 
 ## 统计解释
 

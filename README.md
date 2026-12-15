@@ -33,7 +33,7 @@ matching when a compiler is available. The locked environment also supports
 the R-tree fallback. Set `OMNICALIB_DISABLE_NATIVE=1` before starting Python
 to select that path. On three synthetic Marvin datasets the native index
 and solver changes sped up [single-CPU replay](docs/ICP_SEARCH.md) by
-12.18–16.04× relative to `3c15945`, with identical non-timing report fields.
+12.95–16.68× relative to `3c15945`, with identical non-timing report fields.
 
 ## Calibrate one or both arms
 

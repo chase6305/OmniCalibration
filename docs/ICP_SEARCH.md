@@ -1,16 +1,16 @@
 # Exact ICP replay
 
-On the three synthetic Marvin datasets, robust calibration took **1.03–1.46 s**
-with the native triangle index. The same calls took **12.94–23.43 s** on
+On the three synthetic Marvin datasets, robust calibration took **1.30–1.95 s**
+with the native triangle index. The same calls took **16.78–31.22 s** on
 [main at `3c15945`](https://github.com/chase6305/OmniCalibration/commit/3c159456b2aec0d8df4ccceab75dbb0187ed8d3b).
 The [measurement record](results/icp_acceleration.json) includes individual
 replay times, build and input hashes, and the regression results.
 
 | Arm | Observed points in eight frames | Main | Native | Speedup |
 |---|---:|---:|---:|---:|
-| Left | 9,970 | 23.435 s | 1.461 s | 16.04× |
-| Right | 9,897 | 16.209 s | 1.026 s | 15.80× |
-| Dual | 13,169 | 12.941 s | 1.063 s | 12.18× |
+| Left | 9,970 | 31.222 s | 1.949 s | 16.02× |
+| Right | 9,897 | 21.618 s | 1.296 s | 16.68× |
+| Dual | 13,169 | 16.776 s | 1.295 s | 12.95× |
 
 Each cell reports a median over six [paired replays](../scripts/benchmark_replay.py)
 with alternating order on one logical CPU of a shared Ryzen 9 9950X. The
@@ -18,6 +18,10 @@ build used Python 3.10.0 and g++ 11.4.0. Timings include model loading,
 index construction, fitting and report construction. Rendering, pre-call
 garbage collection and writing the report are outside the timed region.
 The estimator reads saved observations and leaves synthetic truth unloaded.
+
+All three main-to-native commands saved their reports before a local shell
+wrapper failed at exit. We verified the 36 call reports, three manifests
+and six summary copies against the logged timings and input hashes.
 
 ## R-tree fallback and first revision
 
@@ -27,34 +31,52 @@ is unavailable.
 
 | Arm | Main → current R-tree | Speedup |
 |---|---:|---:|
-| Left | 23.842 → 4.206 s | 5.67× |
-| Right | 16.600 → 3.395 s | 4.89× |
-| Dual | 13.496 → 3.133 s | 4.31× |
+| Left | 32.684 → 5.822 s | 5.61× |
+| Right | 24.012 → 5.107 s | 4.70× |
+| Dual | 18.059 → 4.254 s | 4.25× |
 
 We also compared each backend directly with the [first R-tree revision](results/icp_search.json)
 (`e727f8d`). The native comparison used six alternating pairs per arm and
 the forced R-tree comparison used four. Each comparison has its own
-reference median. All **60 replay pairs** across the four comparisons
+reference median. All **114 replay pairs** across the five comparisons
 matched on every non-timing field.
 
 | Arm | First → native | Speedup | First → current R-tree | Speedup |
 |---|---:|---:|---:|---:|
-| Left | 5.444 → 1.510 s | 3.61× | 5.521 → 4.277 s | 1.29× |
-| Right | 4.290 → 1.023 s | 4.19× | 4.237 → 3.408 s | 1.24× |
-| Dual | 3.847 → 1.068 s | 3.60× | 3.889 → 3.166 s | 1.23× |
+| Left | 7.581 → 2.070 s | 3.66× | 7.294 → 5.558 s | 1.31× |
+| Right | 5.851 → 1.439 s | 4.07× | 5.789 → 4.385 s | 1.32× |
+| Dual | 5.153 → 1.433 s | 3.60× | 5.464 → 4.296 s | 1.27× |
+
+## Increment over the previous native revision
+
+Both implementations used their own checked native binaries. We compared
+the previous revision (`5683608`) with the current code in three blocks
+of six alternating pairs per arm. The right-arm timings in the first block
+varied enough to justify the two additional blocks. The table includes
+all blocks. Speedup is the ratio of the two medians. The last column counts
+pairs in which the current revision took less time.
+
+| Arm | Previous native → current native | Speedup | Faster pairs |
+|---|---:|---:|---:|
+| Left | 2.161 → 1.964 s | 1.10× | 15/18 |
+| Right | 1.448 → 1.353 s | 1.07× | 15/18 |
+| Dual | 1.512 → 1.357 s | 1.11× | 17/18 |
+
+Absolute timings varied with the load on the shared machine. Compare
+implementations within the same series.
 
 ## Memory and rendering
 
 In [three consecutive left-arm replays](../scripts/benchmark_lifetime.py)
-per process, whole-process peak RSS went from 343.74 to 229.23 MiB with
-default garbage collection. Collecting before every call gave 268.67 and
-200.52 MiB, respectively. Each of the four combinations ran in its own
+per process, whole-process peak RSS went from 343.62 to 231.31 MiB with
+default garbage collection. Collecting before every call gave 268.65 and
+199.67 MiB, respectively. Each of the four combinations ran in its own
 worker. All 12 reports agreed after removing timings.
 
 For an isolated [40,000-point query](../scripts/benchmark_proximity.py)
 against 1,280 triangles with no distance limit, peak RSS dropped from
-113.37 to 80.73 MiB with native search. In a separate R-tree comparison
-it dropped from 112.79 to 91.79 MiB. All four output digests matched.
+113.02 to 80.48 MiB with native search. In a separate R-tree comparison
+it dropped from 113.54 to 91.35 MiB. All four output digests matched.
 
 [Uncached rendering](../scripts/benchmark_render.py) used four alternating
 pairs of fresh processes per arm. Each process rendered eight 160 × 120
@@ -64,9 +86,9 @@ names, IDs, depth and camera normals matched across all 24 poses.
 
 | Arm | Main | Current | Speedup | Main → current peak RSS |
 |---|---:|---:|---:|---:|
-| Left | 2.238 s | 1.446 s | 1.55× | 403.56 → 220.79 MiB |
-| Right | 2.218 s | 1.452 s | 1.53× | 403.94 → 221.14 MiB |
-| Dual | 3.668 s | 2.351 s | 1.56× | 570.98 → 310.15 MiB |
+| Left | 2.686 s | 1.772 s | 1.52× | 404.30 → 220.37 MiB |
+| Right | 2.760 s | 1.692 s | 1.63× | 400.88 → 220.93 MiB |
+| Dual | 4.707 s | 2.745 s | 1.71× | 571.41 → 310.54 MiB |
 
 ## Select the search backend
 
@@ -109,6 +131,16 @@ to the closest surface anywhere on the robot.
 
 Forward kinematics follows the observed links and their ancestors, keeping
 the full joint state for mimic dependencies and frame-specific fixed positions.
+Each mimic chain resolves once to a driving joint, multiplier and offset.
+The solver propagates only the requested joint derivatives in their original
+column order and memory layout. Independent links have zero joint derivatives
+but still contribute to the camera fit.
+
+The three camera translation perturbations share the rotation's left
+Jacobian. We evaluate both endpoints of the central difference to preserve
+rounding. Only the three rotation perturbations require a matrix product
+for every point.
+
 The inner solver batches adjacent groups within a frame. Single-row products
 stay separate to preserve matrix-vector rounding. It stops adding groups at
 4,096 points and leaves larger individual groups intact. Residuals and
@@ -129,7 +161,11 @@ the actual distances before accepting a result.
   traversal can tighten the radius as it goes. It projects and reduces hits
   in each leaf without storing point–face pairs. A provisional winner outside
   the final box triggers a fresh search at the final radius. This matters for
-  very small triangles near the projection tolerance.
+  very small triangles near the projection tolerance. During ICP the native
+  search also tests the link box against the current best distance. It returns
+  only strictly closer hits within the supplied limit, along with their
+  original row numbers. The final comparison uses distances after the square
+  root so ties agree with the dense query.
 - The [R-tree path](../omnicalib/_rtree.py) uses a separate vertex index.
   Where supported, it bulk-loads up to 32 entries per node and orders axes
   by the mean face width relative to the mesh span. Queries keep the original
@@ -180,18 +216,54 @@ The accepted dual-arm quadratic-noise trial with seed 22003 still reached
 **0.13039°** maximum joint error, above the 0.1° reference. These synthetic
 tests do not establish hardware accuracy.
 
+### Additional historical comparisons
+
+The native backend also replayed two older suites against the frozen
+v0.3.2 snapshots at `3933a7d` and `2c06498`. We audited each batch and
+compared all three pairs of implementations for each suite. Every
+comparison had zero changed data fields and zero exceptions, using the
+same exclusions as above. Each native suite ran in a separate process
+with a 256 MiB limit for cached clean pixel arrays.
+
+| Plan | Seeds | Trials | Accepted | Rejected | Verified asset files |
+|---|---|---:|---:|---:|---:|
+| [20 scenarios](../configs/benchmark_final.json) | 12001–12010, 12012, 12014 | 240 | 224 | 16 | 19 |
+| [8 budget scenarios](../configs/benchmark_budget_v032.json) | 18001–18008 | 64 | 56 | 8 | 18 |
+
+The [earlier comparison](READABILITY.md) stopped with 239 of 240 baseline
+records. We ran only the missing `dual_quadratic_axial` seed 12003 under
+`3933a7d`, then merged it with the other 239 records in a new directory.
+All three versions rejected that trial for lack of ICP convergence after
+35 iterations. The 16 rejections in this suite include 12 rank-deficient
+fits, three failures to converge and one rejection for
+residuals inconsistent with the noise model.
+
+The budget suite rejected eight unanchored fits. The accepted dual-arm trial
+at seed 18007 still reached **0.20102°** maximum joint error. These replays
+reuse previous evaluation seeds. See the [original budget study](BUDGET_v032.md)
+for the accuracy limitations.
+
+### Other checks
+
 The full reproduction matched nine JSON reports after excluding timings and
 the verified location of the replayed dataset. Four NPZ archives and the
 depth preview PNG matched byte for byte. The [cold-search test](../tests/test_triangle_icp.py)
 also compares a complete joint, camera and scale fit against fresh searches
 at the original gate without requiring robot assets.
 
-The locked environment passed 194 tests at the numerical revision and
-**203 tests** after the benchmark script updates. Trimesh 4.4.0 passed 69
-focused tests. At the numerical revision, 116 focused tests passed with
-Rtree 1.3.0, with NumPy 2.2.6, and with Python 3.12.14 and NumPy 2.5.5.
-In a core-only environment 110 tests passed and 82 skipped. We also checked
-wheel, editable and compiler-free installations.
+The locked environment passed **213 tests**. Trimesh 4.4.0 passed 101
+focused tests. Each of three additional environments passed 165 focused
+tests, covering Rtree 1.3.0, NumPy 2.2.6, and Python 3.12.14 with NumPy
+2.5.5. Under Python 3.12, we also replayed each saved dataset once on main
+and once on each current backend. The three implementations agreed within
+that environment. These separate checks are excluded from the timing tables.
+In a core-only environment 125 tests passed and 86 skipped.
+We also checked wheel, editable and compiler-free installations. With
+AddressSanitizer and UndefinedBehaviorSanitizer enabled, 52 focused tests
+passed. Dense and filtered queries each matched their reference on 23,688
+rows across 168 generated meshes. In separate differential tests, 198
+randomized scenes matched main across 224,352 query rows and 336,528
+frame-matching inputs.
 
 ## Batch statistics and resume
 
@@ -199,6 +271,15 @@ We merged two shards containing 55 records. Resuming computed just the
 missing case, and a second resume reused all 56. A switch to the other
 backend was rejected before writing. Merging shards with different
 dependency versions also stops before any writes.
+
+The [batch comparator](../scripts/compare_benchmarks.py) reads one pair of
+histories at a time in case and seed order. It checks identity from the JSON
+and holds paths for records that arrive out of order. A second check on
+reading each deferred file catches changes to its identity or source.
+For a self-comparison of 400 archived trials, median process peak RSS fell
+from 127.25 to 33.50 MiB and median time from 0.616 to 0.465 s. Four
+alternating pairs of fresh processes produced identical reports. Timings
+cover parsing, validation and comparison after imports.
 
 The [benchmark runner](../scripts/benchmark.py) retains the numeric samples
 needed for each statistic and recalculates only changed cases. We replayed
@@ -217,7 +298,11 @@ Use the [locked environment and external assets](../README.md). From a fresh
 checkout run `bash scripts/reproduce.sh` to create the datasets. Choose a
 free logical CPU after checking available memory and system load. The scripts
 execute archived Python code from the selected revisions, so use trusted
-local commits. Both reference revisions here predate the C++ extension.
+local commits. The main and first revisions predate the C++ extension.
+An archive of a later revision also uses R-tree by default because Git
+stores only source. For a native comparison, supply a trusted binary built
+from the same revision with `--baseline-extension`. The scripts check that
+the baseline loaded that binary and record both backends in the report.
 
 ```bash
 set -euo pipefail
@@ -253,6 +338,28 @@ done
   "${inputs[@]}" --mode left --repeats 3 --output "$run/lifetime.json"
 ```
 
+To measure the previous native revision, build it in a separate directory
+with the same interpreter and compiler. The following commands use the
+variables from the previous block. Keep the three blocks of results and
+pool the 18 pairs for each arm.
+
+```bash
+prior=568360887220fd03543652206dc0ce793c070b01
+mkdir "$run/previous"
+git archive "$prior" omnicalib setup.py pyproject.toml | tar -x -C "$run/previous"
+UV_CONCURRENT_BUILDS=1 taskset -c "$cpu" nice -n 10 uv pip install \
+  --python "$PWD/.venv/bin/python" --no-deps --target "$run/previous-build" "$run/previous"
+extension=("$run/previous-build"/omnicalib/_bvh*.so)
+[[ ${#extension[@]} -eq 1 && -f "${extension[0]}" ]]
+for block in 1 2 3; do
+  for mode in left right dual; do
+    "${runner[@]}" scripts/benchmark_replay.py --baseline-ref "$prior" \
+      --baseline-extension "${extension[0]}" "${inputs[@]}" --mode "$mode" \
+      --repeats 6 --output "$run/prior_${block}_$mode.json"
+  done
+done
+```
+
 For a fresh regression comparison, use the same asset directory and separate
 source trees. The older renderer can retain large meshes. Running two cases
 per process limits memory use when rebuilding that baseline.
@@ -285,6 +392,38 @@ for disable in 0 1; do
   "${runner[@]}" scripts/audit_results.py "$after"
   "${runner[@]}" scripts/compare_benchmarks.py "$run/before" "$after" \
     --output "$run/comparison_$disable.json"
+done
+```
+
+To repeat the extended comparison with the archived v0.3.2 batches,
+select the same seeds as the table. Each reference directory needs a
+complete batch and its source snapshot. Use the same asset paths on both
+sides. The example below reads two local batches from the original
+refactor run and writes fresh candidate directories.
+
+Raw batches are not in Git. To rebuild a reference, use the separate source
+tree procedure above with `2c06498` or `3933a7d` in place of `$base`. Supply
+the corresponding plan from that tree and the explicit `--seeds` list below
+to every case invocation. Use a new directory for each revision and plan,
+then point `reference` to that directory. The historical implementations
+can take several minutes per case and seed.
+
+```bash
+for suite in final budget_v032; do
+  if [[ "$suite" == final ]]; then
+    seeds=({12001..12010} 12012 12014)
+    reference="outputs/readability/wide_after_partial"
+  else
+    seeds=({18001..18008})
+    reference="outputs/readability/budget_complete"
+  fi
+  candidate="$run/replay_$suite"
+  "${runner[@]}" scripts/benchmark.py --plan "configs/benchmark_$suite.json" \
+    --asset-root "$assets" --output "$candidate" --seeds "${seeds[@]}" --render-cache-mib 256
+  "${runner[@]}" scripts/audit_results.py "$reference" --output "$run/reference_$suite.json"
+  "${runner[@]}" scripts/audit_results.py "$candidate"
+  "${runner[@]}" scripts/compare_benchmarks.py "$reference" "$candidate" \
+    --output "$run/compare_$suite.json"
 done
 ```
 
