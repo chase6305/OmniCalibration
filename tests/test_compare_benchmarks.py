@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import compare_benchmarks
 from scripts.compare_benchmarks import compare_batches, differences
 
 
@@ -115,6 +116,46 @@ def test_identical_exceptions_do_not_count_as_passing_numerical_regression(tmp_p
     assert report["exact_data_match"]
     assert report["exception_records"] == 1
     assert not report["passed"]
+
+
+def _multi_seed_batch(directory, seeds, *, change=False):
+    row = _batch(directory, directory.name)
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "seeds": sorted(seeds)}))
+    (directory / "runs/left.json").unlink()
+    for i, seed in enumerate(seeds):
+        row["seed"] = seed
+        row["result"]["offsets"] = [seed + int(change)]
+        (directory / "runs" / f"run_{i:02d}.json").write_text(json.dumps(row))
+
+
+def test_comparison_reports_first_twenty_differences_in_case_seed_order(tmp_path):
+    left, right = tmp_path / "before", tmp_path / "after"
+    _multi_seed_batch(left, list(range(25)))
+    _multi_seed_batch(right, list(reversed(range(25))), change=True)
+    report = compare_batches(left, right)
+    assert report["compared_runs"] == report["difference_count"] == 25
+    assert report["first_differences"] == [
+        {"case": "left", "seed": seed, "path": ["result", "offsets", 0]} for seed in range(20)
+    ]
+
+
+@pytest.mark.parametrize("field", ["source_sha256", "seed"])
+def test_out_of_order_record_is_revalidated_when_read_again(tmp_path, monkeypatch, field):
+    left, right = tmp_path / "before", tmp_path / "after"
+    _multi_seed_batch(left, [1, 2])
+    _multi_seed_batch(right, [2, 1])
+    read = compare_benchmarks._read_json
+
+    def replace_pending_file(path):
+        if path == right / "runs/run_01.json":
+            pending = right / "runs/run_00.json"
+            pending.write_text(json.dumps({**read(pending), field: 3}))
+        return read(path)
+
+    monkeypatch.setattr(compare_benchmarks, "_read_json", replace_pending_file)
+    with pytest.raises(ValueError, match="Mixed source|Changed case/seed"):
+        compare_batches(left, right)
 
 
 @pytest.mark.parametrize("malformed,expected_status", [(False, 1), (True, 2)])
