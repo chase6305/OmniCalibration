@@ -1,8 +1,12 @@
+from dataclasses import asdict
+
 import numpy as np
 import pytest
 
-from omnicalib.geometry import pose, transform_points
+from omnicalib import upper
+from omnicalib.geometry import inverse, pose, se3_exp, transform_points
 from omnicalib.kinematics import Joint, Robot
+from omnicalib.synthetic import _box
 from omnicalib.upper import DepthFrame, Surface, _match_frame, calibrate_upper
 
 
@@ -117,6 +121,43 @@ def test_motion_scale_and_trimming_match_full_search(scope, distance_normals):
         )
         previous = _match_frame(*args, previous=previous)
         _assert_same_matches(previous, _match_frame(*args))
+
+
+def test_joint_camera_and_scale_fit_matches_fresh_full_search(monkeypatch):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    rng = np.random.default_rng(528)
+    robot = Robot("base", [Joint("joint", "base", "arm", pose(), np.array([0, 0, 1.0]))])
+    surfaces = []
+    for link, x in [("base", -0.2), ("arm", 0.2)]:
+        center = np.array([x, 0, 0])
+        size = np.array([0.15, 0.12, 0.1])
+        surface = _box(rng, link, center, size, per_face=16)
+        surface.mesh = trimesh.creation.box(extents=size).apply_translation(center)
+        surfaces.append(surface)
+    camera = se3_exp([0.002, -0.001, 0.003, 0.003, 0.005, -0.002])
+    frames = []
+    for angle in (-0.4, 0.1, 0.5):
+        cloud, _ = upper.model_cloud(robot, [angle + 0.01], surfaces)
+        frames.append(DepthFrame([angle], transform_points(inverse(camera), cloud) / 1.004))
+
+    def fit():
+        return calibrate_upper(
+            robot, surfaces, frames, np.eye(4), matching="triangle", estimate_depth_scale=True
+        )
+
+    def full_search(*args, **kwargs):
+        kwargs.update(previous=(), anchor_links=None, cache=None)
+        return _match_frame(*args, **kwargs)
+
+    accelerated = fit()
+    assert accelerated.initialization["used"] and accelerated.converged
+    assert accelerated.diagnostics.rank == 8
+    np.testing.assert_allclose(accelerated.offsets, [0.01], atol=1e-7)
+    np.testing.assert_allclose(accelerated.chest_transform, camera, atol=1e-7)
+    np.testing.assert_allclose(accelerated.depth_scale, 1.004, atol=1e-7)
+    monkeypatch.setattr(upper, "_match_frame", full_search)
+    np.testing.assert_equal(asdict(accelerated), asdict(fit()))
 
 
 def test_independent_box_points_do_not_need_template_sample_coincidence():
