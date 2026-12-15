@@ -779,7 +779,7 @@ def calibrate_upper(
 ) -> UpperResult:
     """Fit joint zeros and a right-composed camera correction, paper (4)-(5).
 
-    Choose sampled points or exact mesh-triangle projections (requires rtree).
+    Choose sampled points or exact triangles via the native hierarchy or R-tree.
     The caller must mask depth to the robot before calling. Full triangle
     matching is independent of the points used to generate observations.
 

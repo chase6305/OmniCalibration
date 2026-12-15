@@ -57,21 +57,51 @@ def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometr
             )
         if not meshes:
             raise ValueError(f"Link {link} has no {geometry} mesh")
-        mesh = trimesh.util.concatenate(meshes)
-        areas = np.asarray(mesh.area_faces)
-        if not np.isfinite(areas).all() or areas.sum() <= 0:
-            raise ValueError(f"Invalid mesh area for {link}")
-        indices = rng.choice(len(areas), samples_per_link, p=areas / areas.sum())
-        triangles = mesh.triangles[indices]
-        uv = rng.random((samples_per_link, 2))
-        uv[uv.sum(axis=1) > 1] = 1 - uv[uv.sum(axis=1) > 1]
-        points = (
-            triangles[:, 0]
-            + uv[:, :1] * (triangles[:, 1] - triangles[:, 0])
-            + uv[:, 1:] * (triangles[:, 2] - triangles[:, 0])
-        )
-        surfaces.append(Surface(link, points, mesh.face_normals[indices], mesh))
+        if len(meshes) == 1:
+            # We own the freshly loaded mesh. Match concatenate's copy with
+            # an empty cache so normals come from the transformed vertices,
+            # even if an input file supplied different face normals.
+            mesh = meshes[0]
+            mesh._cache.clear()
+        else:
+            mesh = trimesh.util.concatenate(meshes)
+        surfaces.append(_sample_mesh(link, mesh, samples_per_link, rng))
     return surfaces, sources
+
+
+def _sample_mesh(link, mesh, samples_per_link, rng):
+    """Draw independent points on an already loaded link in source face order."""
+    areas = np.asarray(mesh.area_faces)
+    total = areas.sum()
+    if not np.isfinite(areas).all() or total <= 0:
+        raise ValueError(f"Invalid mesh area for {link}")
+    indices = rng.choice(len(areas), samples_per_link, p=areas / total)
+    triangles = mesh.triangles[indices]
+    uv = rng.random((samples_per_link, 2))
+    uv[uv.sum(axis=1) > 1] = 1 - uv[uv.sum(axis=1) > 1]
+    points = (
+        triangles[:, 0]
+        + uv[:, :1] * (triangles[:, 1] - triangles[:, 0])
+        + uv[:, 1:] * (triangles[:, 2] - triangles[:, 0])
+    )
+    return Surface(link, points, mesh.face_normals[indices], mesh)
+
+
+def _fit_asset_surfaces(robot, surfaces, frames, camera_nominal, *, matching, **options):
+    """Release transient data on meshes loaded exclusively for this fit."""
+    # Sampling uses per-face areas and cross products that ICP never needs.
+    # Trimesh objects can survive until the next cyclic garbage collection.
+    # Keep only search inputs while fitting and release them on every exit.
+    keep = ("triangles", "face_normals", "bounds", "referenced_vertices")
+    for surface in surfaces:
+        surface.mesh._cache.clear(exclude=keep if matching == "triangle" else ())
+    try:
+        return calibrate_upper(
+            robot, surfaces, frames, camera_nominal, matching=matching, **options
+        )
+    finally:
+        for surface in surfaces:
+            surface.mesh._cache.clear()
 
 
 def load_asset_config(config_path, asset_root=None):
@@ -237,9 +267,13 @@ def run_asset_demo(
     surfaces, sources = sample_urdf_surfaces(urdf, links, samples_per_link, seed)
     observation_surfaces = surfaces
     if independent_sampling:
-        observation_surfaces, _ = sample_urdf_surfaces(
-            urdf, links, observation_samples or samples_per_link, seed + 100003
-        )
+        # Independent draws need a separate random stream. Both clouds
+        # use the same unmodified mesh, including its transforms and scale.
+        rng = np.random.default_rng(seed + 100003)
+        observation_surfaces = [
+            _sample_mesh(s.link, s.mesh, observation_samples or samples_per_link, rng)
+            for s in surfaces
+        ]
     if (
         observation_mesh_scale <= 0
         or not np.isfinite(observation_mesh_scale)
@@ -460,7 +494,7 @@ def run_asset_demo(
             },
         )
         save_dataset(dataset_path, dataset)
-    fit = calibrate_upper(
+    fit = _fit_asset_surfaces(
         robot,
         surfaces,
         frames,
@@ -656,7 +690,7 @@ def calibrate_dataset(
                 if depth_scale_sigma_limit_pct is not None
                 else np.inf
             ]
-    fit = calibrate_upper(
+    fit = _fit_asset_surfaces(
         robot,
         surfaces,
         frames,
