@@ -63,9 +63,13 @@ def baseline_module(revision, extension=None):
     archive = subprocess.check_output(["git", "archive", revision, "omnicalib"])
     name = "_omnicalib_proximity_baseline"
     with tempfile.TemporaryDirectory(prefix="omnicalib-proximity-") as directory:
-        # Only the explicitly selected trusted repository revision is executed.
+        # The caller selects trusted code. Early Python 3.10 releases lack
+        # extraction filters, so use the data filter wherever available.
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
-            bundle.extractall(directory)
+            if hasattr(tarfile, "data_filter"):
+                bundle.extractall(directory, filter="data")
+            else:
+                bundle.extractall(directory)
         package = Path(directory) / "omnicalib"
         if extension is not None:
             if extension.name not in {
