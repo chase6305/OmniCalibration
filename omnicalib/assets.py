@@ -224,6 +224,8 @@ def run_asset_demo(
     posture_mode="random",
     estimate_depth_scale=False,
     camera_perturbation=None,
+    *,
+    render_cache=None,
 ):
     if noise_m < 0 or frames_count < 2 or samples_per_link < 3:
         raise ValueError(
@@ -354,7 +356,8 @@ def run_asset_demo(
 
             start = time.perf_counter()
             image = render_depth(
-                observation_robot, actual_q, observation_surfaces, camera_truth, intrinsics
+                observation_robot, actual_q, observation_surfaces, camera_truth, intrinsics,
+                cache=render_cache,
             )
             render_seconds += time.perf_counter() - start
             observed, pixels = depth_points(

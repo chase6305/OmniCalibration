@@ -5,6 +5,9 @@ Camera coordinates follow OpenCV: +x right, +y down, +z forward. Rays pass
 through integer pixel coordinates (cx/cy follow that same convention).
 """
 
+import hashlib
+import operator
+from collections import OrderedDict
 from dataclasses import dataclass
 
 import numpy as np
@@ -144,16 +147,70 @@ def _embree_hits(geometry, origins, directions):
     return hits, ray_ids[valid], triangle_ids[valid], normals[valid]
 
 
-def render_depth(robot, q, surfaces, camera_pose, intrinsics, backend="embreex"):
+class RenderCache:
+    """Bounded reuse of clean first-hit images within one synthetic batch.
+
+    Hash the actual posed triangles, including face order and link boundaries.
+    Keep only pixel arrays and return independent copies so a caller can change
+    an image without affecting subsequent noise draws or calibration runs.
+    """
+
+    def __init__(self, max_bytes):
+        self.max_bytes = operator.index(max_bytes)
+        if self.max_bytes < 0:
+            raise ValueError("Render cache size must be nonnegative")
+        self.retained_bytes = self.hits = self.misses = 0
+        self._entries = OrderedDict()
+
+    def _render(self, geometry, face_ends, camera_pose, intrinsics, backend):
+        # The transpose is a contiguous view. Include lengths to delimit the
+        # three binary arrays without materializing a second scene in memory.
+        digest = hashlib.sha256(geometry.vertices.T)
+        digest.update(geometry.faces)
+        digest.update(face_ends)
+        key = (
+            len(geometry.vertices),
+            len(geometry.faces),
+            geometry.scale,
+            digest.digest(),
+            camera_pose.dtype.str,
+            camera_pose.tobytes(),
+            intrinsics,
+            backend,
+        )
+        if key in self._entries:
+            self.hits += 1
+            self._entries.move_to_end(key)
+            return tuple(a.copy() for a in self._entries[key])
+
+        self.misses += 1
+        arrays = _render_geometry(geometry, face_ends, camera_pose, intrinsics, backend)
+        size = sum(a.nbytes for a in arrays)
+        if size <= self.max_bytes:
+            while self.retained_bytes + size > self.max_bytes:
+                _, oldest = self._entries.popitem(last=False)
+                self.retained_bytes -= sum(a.nbytes for a in oldest)
+            self._entries[key] = tuple(a.copy() for a in arrays)
+            self.retained_bytes += size
+        return arrays
+
+
+def render_depth(robot, q, surfaces, camera_pose, intrinsics, backend="embreex", *, cache=None):
     """Render first intersections of complete triangles, never sampled points.
 
     Meshes are two-sided; near/far are optical-axis depth, not ray range.
     The model contains only the surfaces explicitly passed by the caller.
     """
-    import trimesh
-
     surfaces = tuple(surfaces)
     geometry, face_ends = _world_geometry(surfaces, robot.fk(q))
+    render = _render_geometry if cache is None else cache._render
+    arrays = render(geometry, face_ends, camera_pose, intrinsics, backend)
+    return DepthImage(*arrays, [s.link for s in surfaces])
+
+
+def _render_geometry(geometry, face_ends, camera_pose, intrinsics, backend):
+    import trimesh
+
     directions = intrinsics.rays() @ camera_pose[:3, :3].T
     origins = np.repeat(camera_pose[None, :3, 3], len(directions), axis=0)
     if backend == "embreex":
@@ -180,12 +237,7 @@ def render_depth(robot, q, surfaces, camera_pose, intrinsics, backend="embreex")
     labels[ray_ids] = np.searchsorted(face_ends, triangle_ids[valid], side="right")
     normals[ray_ids] = hit_normals[valid] @ camera_pose[:3, :3]
     shape = (intrinsics.height, intrinsics.width)
-    return DepthImage(
-        depth.reshape(shape),
-        labels.reshape(shape),
-        normals.reshape(*shape, 3),
-        [s.link for s in surfaces],
-    )
+    return depth.reshape(shape), labels.reshape(shape), normals.reshape(*shape, 3)
 
 
 @dataclass(frozen=True)

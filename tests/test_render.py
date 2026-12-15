@@ -7,6 +7,7 @@ from omnicalib.render import (
     DepthImage,
     DepthNoise,
     Pinhole,
+    RenderCache,
     corrupt_depth,
     depth_points,
     look_at,
@@ -135,6 +136,60 @@ def test_axial_noise_and_quantization_are_before_unprojection():
     points, pixels = depth_points(image, camera, noise=noise, seed=0)
     np.testing.assert_array_equal(pixels, [0, 1, 3])
     np.testing.assert_allclose(points, [[0, 0, 1.1], [1.1, 0, 1.1], [2.2, 2.2, 2.2]])
+
+
+def test_render_cache_tracks_geometry_camera_and_link_boundaries():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("embreex")
+    robot = Robot("base", [])
+    front = trimesh.creation.box()
+    rear = front.copy().apply_translation([0, 0, 1.0])
+    combined = trimesh.util.concatenate([rear, front])
+    camera = Pinhole(3, 3, 4, 4, 1, 1)
+    cache = RenderCache(32768)
+
+    def render(meshes, z=-1.5, lens=camera):
+        surfaces = [Surface("base", [[0, 0, 0]], [[0, 0, 1]], m) for m in meshes]
+        return render_depth(robot, [], surfaces, pose(translation=[0, 0, z]), lens, cache=cache)
+
+    first = render([rear, front])
+    assert first.link_ids[1, 1] == 1
+    first.depth[:] = 17
+    first.link_ids[:] = 23
+    first.normals_camera[:] = 99
+    first.link_names.clear()
+    copied = render([rear.copy(), front.copy()])
+    assert copied.depth[1, 1] == 1 and copied.link_ids[1, 1] == 1
+    assert copied.link_names == ["base", "base"]
+    np.testing.assert_array_equal(copied.normals_camera[1, 1], [0, 0, -1])
+    assert render([combined]).link_ids[1, 1] == 0
+    assert render([rear, front], z=-2.5).depth[1, 1] == 2
+    clipped = Pinhole(3, 3, 4, 4, 1, 1, near=1.5)
+    assert np.isnan(render([rear, front], lens=clipped).depth[1, 1])
+    front.apply_translation([0, 0, 0.25])
+    assert render([rear, front]).depth[1, 1] == 1.25
+    assert (cache.hits, cache.misses) == (1, 5)
+
+
+def test_render_cache_evicts_least_recently_used_poses_and_skips_oversized_frames():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("embreex")
+    robot = Robot("base", [Joint("q", "base", "arm", pose(), np.eye(3)[2], "prismatic")])
+    surfaces = [Surface("arm", [[0, 0, 0]], [[0, 0, 1]], trimesh.creation.box())]
+    camera = Pinhole(1, 1, 1, 1, 0, 0)
+    view = pose(translation=[0, 0, -1.5])
+    with pytest.raises(ValueError, match="nonnegative"):
+        RenderCache(-1)
+    cache = RenderCache(2 * (8 + 4 + 3 * 8))
+    for q in [0, 1, 0, 2]:
+        assert render_depth(robot, [q], surfaces, view, camera, cache=cache).depth[0, 0] == 1 + q
+    assert cache.retained_bytes == cache.max_bytes
+    assert (cache.hits, cache.misses) == (1, 3)
+    render_depth(robot, [2], surfaces, view, Pinhole(4, 4, 1, 1, 0, 0), cache=cache)
+    for q in [0, 1]:
+        render_depth(robot, [q], surfaces, view, camera, cache=cache)
+    assert cache.retained_bytes == cache.max_bytes
+    assert (cache.hits, cache.misses) == (2, 5)
 
 
 def test_depth_noise_is_reproducible_and_does_not_mutate_input():

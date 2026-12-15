@@ -69,6 +69,9 @@ def main():
     manifest = {
         **first,
         "seeds": seeds,
+        "render_cache_limits_mib": sorted(
+            {limit for m in manifests for limit in m.get("render_cache_limits_mib", [0])}
+        ),
         "merged_from": [str(d) for d in args.directories],
         "merged_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "duplicate_checkpoints_ignored": duplicates,

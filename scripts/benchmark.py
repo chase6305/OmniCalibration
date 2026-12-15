@@ -22,7 +22,7 @@ import numpy as np
 
 from omnicalib.assets import run_asset_demo
 from omnicalib.proximity import triangle_backend
-from omnicalib.render import DepthNoise
+from omnicalib.render import DepthNoise, RenderCache
 from omnicalib.reporting import source_fingerprint as package_fingerprint
 from omnicalib.reporting import write_json
 
@@ -158,11 +158,17 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--asset-root", type=Path)
     parser.add_argument(
+        "--render-cache-mib", type=int, default=0,
+        help="Reuse clean images in this process up to this many MiB of pixel arrays (default 0)",
+    )
+    parser.add_argument(
         "--summarize-only",
         action="store_true",
         help="recompute metrics from the existing source-version runs",
     )
     args = parser.parse_args()
+    if args.render_cache_mib < 0:
+        parser.error("--render-cache-mib must be nonnegative")
     root = Path(__file__).resolve().parents[1]
     if args.summarize_only:
         manifest = json.loads((args.output / "manifest.json").read_text())
@@ -180,12 +186,14 @@ def main():
         print(f"Summary: {args.output / 'summary.json'}")
         return
     plan = json.loads(args.plan.read_text())
+    cache = RenderCache(args.render_cache_mib * 1024**2) if args.render_cache_mib else None
     seeds = plan["seeds"] if args.seeds is None else args.seeds
     fingerprint = source_fingerprint(root)
     records = []
     manifest = {
         "source_sha256": fingerprint,
         "triangle_backend": triangle_backend(),
+        "render_cache_limits_mib": [args.render_cache_mib],
         "plan": plan,
         "seeds": seeds,
         "environment": {
@@ -217,6 +225,11 @@ def main():
             )
         except (ValueError, FileNotFoundError) as error:
             raise SystemExit(str(error)) from None
+        # The cache can be resized between processes without changing the
+        # numerical inputs. Keep every limit used for timing interpretation.
+        manifest["render_cache_limits_mib"] = sorted(
+            set(previous.get("render_cache_limits_mib", [0])) | {args.render_cache_mib}
+        )
         manifest["started_utc"] = previous["started_utc"]
         manifest["resumed_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     write_json(args.output / "manifest.json", manifest)
@@ -295,7 +308,8 @@ def main():
                 input_config = input_configs[case["config"]]
                 call_settings.setdefault("asset_root", input_config["asset_root"])
                 result = run_asset_demo(
-                    input_config["snapshot"], seed=seed, depth_noise=noise, **call_settings
+                    input_config["snapshot"], seed=seed, depth_noise=noise,
+                    render_cache=cache, **call_settings,
                 )
                 if result["urdf_sha256"] != input_config["urdf_sha256"]:
                     raise RuntimeError("Input URDF changed during benchmark")
@@ -323,6 +337,11 @@ def main():
                 "planned_runs": total,
                 "groups": summarize(records),
             },
+        )
+    if cache is not None:
+        print(
+            f"Render cache in this process used {cache.retained_bytes} bytes "
+            f"with {cache.hits} hits and {cache.misses} misses"
         )
     if any("error" in row for row in records):
         raise SystemExit(1)
