@@ -49,6 +49,7 @@ struct Point {
     Point operator-(Point b) const { return {x - b.x, y - b.y, z - b.z}; }
     Point operator*(double t) const { return {x * t, y * t, z * t}; }
     double dot(Point b) const { return x * b.x + y * b.y + z * b.z; }
+    double squared_norm() const { return dot(*this); }
     double component(int axis) const { return axis == 0 ? x : axis == 1 ? y : z; }
     bool finite() const { return std::isfinite(x) && std::isfinite(y) && std::isfinite(z); }
 };
@@ -63,7 +64,7 @@ struct Box {
         return lo.x <= b.hi.x && lo.y <= b.hi.y && lo.z <= b.hi.z &&
                hi.x >= b.lo.x && hi.y >= b.lo.y && hi.z >= b.lo.z;
     }
-    double center_sum(int axis) const { return lo.component(axis) + hi.component(axis); }
+    Point center() const { return lo * 0.5 + hi * 0.5; }
 };
 
 struct Triangle {
@@ -111,8 +112,8 @@ struct Array {
     bool acquire(PyObject* obj, std::initializer_list<Py_ssize_t> shape) {
         if (PyObject_GetBuffer(obj, &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) < 0) return false;
         const char* format = view.format;
-        if (*format == '=' || *format == '@') ++format;
-        if (std::strcmp(format, "d") || view.itemsize != 8 ||
+        if (format && (*format == '=' || *format == '@')) ++format;
+        if (!format || std::strcmp(format, "d") || view.itemsize != 8 || !view.shape ||
             view.ndim != static_cast<int>(shape.size() + 1) ||
             !std::equal(shape.begin(), shape.end(), view.shape + 1)) {
             PyErr_SetString(PyExc_ValueError, "Expected contiguous float64 geometry of known shape");
@@ -132,13 +133,42 @@ struct Hit {
     double squared = std::numeric_limits<double>::infinity();
     Index id = -1;
     Point point{NAN, NAN, NAN};
+    const Box* bounds = nullptr;
+};
+
+struct Query {
+    Point point;
+    double vertex_squared;
+    Box box;
+    Hit hit;
+
+    Query(Point p, double limit) : point(p), vertex_squared(limit * limit) { shrink(limit); }
+
+    void shrink(double distance) {
+        const double r = distance + 1e-10;
+        const Point radius{r, r, r};
+        box = {point - radius, point + radius};
+    }
+
+    void visit(const Triangle& t) {
+        // Every referenced vertex closer than our current limit belongs
+        // to a face overlapping the current box. Thus the final box has
+        // exactly the nearest-vertex cap, even without a second index.
+        const double nearest = std::min({(t.a - point).squared_norm(),
+                                         (t.b - point).squared_norm(),
+                                         (t.c - point).squared_norm()});
+        if (nearest < vertex_squared) {
+            vertex_squared = nearest;
+            shrink(std::sqrt(nearest));
+        }
+    }
 };
 
 struct Tree {
     struct Face { Box bounds; Index id; };
     // In preorder the left child is always the next node. Internal nodes
     // have count zero and store their right child in first.
-    struct Node { Box bounds; size_t first, count; };
+    struct Node { Box bounds; size_t first, count; int axis; double pivot; };
     Array triangles;
     std::vector<Face> faces;
     std::vector<Node> nodes;
@@ -168,56 +198,87 @@ struct Tree {
 
     void split(size_t first, size_t count) {
         Box bounds = faces[first].bounds;
+        Box centers{bounds.center(), bounds.center()};
         for (size_t i = first + 1; i < first + count; ++i) {
             bounds.extend(faces[i].bounds.lo);
             bounds.extend(faces[i].bounds.hi);
+            centers.extend(faces[i].bounds.center());
         }
         const size_t pos = nodes.size();
-        nodes.push_back({bounds, first, count});
+        nodes.push_back({bounds, first, count, 0, 0.0});
         if (count <= leaf_size) return;
 
-        const Point extent = bounds.hi - bounds.lo;
+        // Split by face centers so a few long triangles do not determine
+        // every split. A median fallback bounds depth on clustered meshes.
+        const Point extent = centers.hi - centers.lo;
         const int axis = extent.x >= extent.y && extent.x >= extent.z ? 0 :
                          extent.y >= extent.z ? 1 : 2;
+        auto value = [axis](const Face& f) { return f.bounds.center().component(axis); };
         auto begin = faces.begin() + first;
-        std::nth_element(begin, begin + count / 2, begin + count,
-                         [axis](const Face& a, const Face& b) {
-                             return a.bounds.center_sum(axis) < b.bounds.center_sum(axis);
-                         });
-        split(first, count / 2);
+        auto end = begin + count;
+        double pivot = centers.center().component(axis);
+        size_t left = std::partition(begin, end, [&](const Face& f) {
+            return value(f) < pivot;
+        }) - begin;
+        if (std::min(left, count - left) <= count / 16) {
+            left = count / 2;
+            std::nth_element(begin, begin + left, end, [&](const Face& a, const Face& b) {
+                return value(a) < value(b);
+            });
+            pivot = value(faces[first + left]);
+        }
+        split(first, left);
         nodes[pos].first = nodes.size();
         nodes[pos].count = 0;
-        split(first + count / 2, count - count / 2);
+        nodes[pos].axis = axis;
+        nodes[pos].pivot = pivot;
+        split(first + left, count - left);
     }
 
-    void search(size_t pos, Point point, const Box& box, double tol, Hit& hit) const {
+    void search(size_t pos, Query& query, double tol) const {
         const auto& node = nodes[pos];
-        if (!box.overlaps(node.bounds)) return;
+        if (!query.box.overlaps(node.bounds)) return;
         if (!node.count) {
-            search(pos + 1, point, box, tol, hit);
-            search(node.first, point, box, tol, hit);
+            size_t a = pos + 1, b = node.first;
+            if (query.point.component(node.axis) > node.pivot) std::swap(a, b);
+            search(a, query, tol);
+            search(b, query, tol);
             return;
         }
+        auto& hit = query.hit;
         for (size_t i = node.first; i < node.first + node.count; ++i) {
             const auto& face = faces[i];
-            if (!box.overlaps(face.bounds)) continue;
+            if (!query.box.overlaps(face.bounds)) continue;
             const auto t = triangles.read<Triangle>(face.id);
-            const Point projected = t.closest(point, tol);
-            const Point delta = projected - point;
-            const double squared = delta.dot(delta);
+            query.visit(t);
+            const Point projected = t.closest(query.point, tol);
+            const double squared = (projected - query.point).squared_norm();
             if (std::isnan(squared)) {
-                // Propagate an undefined projection just like a minimum
-                // over all candidate distances, even across leaf boundaries.
                 hit.squared = squared;
-                return;
+                continue;
             }
             if (squared < hit.squared || (squared == hit.squared &&
                                           (hit.id < 0 || face.id < hit.id))) {
                 hit.squared = squared;
                 hit.point = projected;
                 hit.id = face.id;
+                hit.bounds = &face.bounds;
             }
         }
+    }
+
+    Hit project(Point point, double limit, double tol) const {
+        Query query(point, limit);
+        search(0, query, tol);
+        // Early visits can see a superset of the final candidates. Rarely,
+        // triangle tolerances let an excluded face win. Redo that row in
+        // the final box instead of using a result the R-tree cannot see.
+        const auto& hit = query.hit;
+        if (std::isnan(hit.squared) || (hit.bounds && !query.box.overlaps(*hit.bounds))) {
+            query.hit = Hit{};
+            search(0, query, tol);
+        }
+        return query.hit;
     }
 };
 
@@ -238,20 +299,20 @@ PyObject* build(PyObject*, PyObject* data) {
 }
 
 PyObject* project(PyObject*, PyObject* args) {
-    PyObject *capsule, *positions, *bounds;
+    PyObject *capsule, *positions, *limits;
     double tol;
-    if (!PyArg_ParseTuple(args, "OOOd:project", &capsule, &positions, &bounds, &tol)) return nullptr;
+    if (!PyArg_ParseTuple(args, "OOOd:project", &capsule, &positions, &limits, &tol)) return nullptr;
     const auto* tree = static_cast<Tree*>(PyCapsule_GetPointer(capsule, capsule_name));
     if (!tree) return nullptr;
-    Array points, boxes;
-    if (!points.acquire(positions, {3}) || !boxes.acquire(bounds, {6})) return nullptr;
+    Array points, radii;
+    if (!points.acquire(positions, {3}) || !radii.acquire(limits, {})) return nullptr;
     const Py_ssize_t n = points.size();
-    if (n != boxes.size()) {
-        PyErr_SetString(PyExc_ValueError, "Expected one search box per point");
+    if (n != radii.size()) {
+        PyErr_SetString(PyExc_ValueError, "Expected one limit per point");
         return nullptr;
     }
     // Return three independent writable buffers. Their sizes are bounded by
-    // the size of the input boxes, even when every face intersects every row.
+    // the size of the input points, even when every face intersects every row.
     PyObject* result = PyTuple_New(3);
     if (!result) return nullptr;
     char* outputs[3];
@@ -267,8 +328,7 @@ PyObject* project(PyObject*, PyObject* args) {
     bool valid = true;
     Py_BEGIN_ALLOW_THREADS
     for (Py_ssize_t i = 0; i < n; ++i) {
-        Hit hit;
-        tree->search(0, points.read<Point>(i), boxes.read<Box>(i), tol, hit);
+        const Hit hit = tree->project(points.read<Point>(i), radii.read<double>(i), tol);
         if (std::isnan(hit.squared)) {
             valid = false;
             break;
@@ -291,7 +351,9 @@ PyMethodDef methods[] = {
     {"project", project, METH_VARARGS, "Return nearest points, squared distances and face IDs."},
     {nullptr, nullptr, 0, nullptr}
 };
-PyModuleDef module = {PyModuleDef_HEAD_INIT, "_bvh", nullptr, -1, methods};
+PyModuleDef module = {
+    PyModuleDef_HEAD_INIT, "_bvh", nullptr, -1, methods, nullptr, nullptr, nullptr, nullptr
+};
 }  // namespace
 
 PyMODINIT_FUNC PyInit__bvh() {

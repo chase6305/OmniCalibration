@@ -96,7 +96,7 @@ def test_native_buffers_keep_geometry_alive_and_release_it_with_tree(native):
     gc.collect()
     assert reference() is not None
     points = np.array([[0.0, 0.0, 1.0]])
-    result = native.project(tree, points, np.hstack([points, points]), 1e-13)
+    result = native.project(tree, points, np.zeros(1), 1e-13)
     del tree
     gc.collect()
     assert reference() is None
@@ -115,10 +115,10 @@ def test_native_rejects_malformed_buffers_before_traversal(native):
         with pytest.raises((ValueError, BufferError)):
             native.build(triangles)
     tree = native.build(np.eye(3)[None])
-    points, boxes = np.zeros((2, 3)), np.zeros((2, 6))
+    points, limits = np.zeros((2, 3)), np.zeros(2)
     with pytest.raises(ValueError):
-        native.project(None, points, boxes, 1e-13)
-    for p, b in [(points[:1], boxes), (points, points), (points.astype(np.int64), boxes)]:
+        native.project(None, points, limits, 1e-13)
+    for p, b in [(points[:1], limits), (points, points), (points.astype(np.int64), limits)]:
         with pytest.raises(ValueError):
             native.project(tree, p, b, 1e-13)
 
@@ -140,3 +140,32 @@ def test_collapsed_edge_projects_to_the_remaining_segment_without_mutation(backe
     np.testing.assert_array_equal(distances, [0.5, 0.125, 0.0, 1.0])
     np.testing.assert_array_equal(ids, [0, 0, 0, 0])
     np.testing.assert_array_equal(mesh.triangles, original)
+
+
+def test_native_revisits_a_winner_outside_the_final_vertex_box(native):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    # At this scale the projection tolerance picks vertex A on both
+    # triangles. The second triangle has the nearest vertex B. Its distance
+    # excludes the initially winning first triangle from the final box.
+    vertices = (
+        np.array(
+            [
+                [0, 0, 2],
+                [1, 0, 2],
+                [0, 1, 2],
+                [0, 0, 3],
+                [0, 0, 1],
+                [0, 1, 1],
+                [0, 0, 0],  # This unreferenced vertex must never tighten the search.
+            ]
+        )
+        * 1e-8
+    )
+    mesh = trimesh.Trimesh(vertices=vertices, faces=[[0, 1, 2], [3, 4, 5]], process=False)
+    p = np.zeros((1, 3))
+    expected = TriangleIndex(mesh, backend="rtree").query(p)
+    assert expected[2][0] == 1
+    got = TriangleIndex(mesh, backend="native").query(p)
+    for a, b in zip(got, expected, strict=True):
+        np.testing.assert_array_equal(a, b)

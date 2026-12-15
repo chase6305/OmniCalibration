@@ -146,17 +146,17 @@ class TriangleIndex:
         self.triangles = _projection_triangles(mesh)
         self.normals = np.asarray(mesh.face_normals)
         self.bounds = np.asarray(mesh.bounds)
-        self.vertex_tree = cKDTree(
-            np.asarray(mesh.vertices)[mesh.referenced_vertices],
-            leafsize=32,
-            balanced_tree=False,
-            compact_nodes=False,
-        )
         if backend == "native":
             if _native is None:
                 raise RuntimeError("Native triangle search is unavailable")
             self.triangle_tree = _native.build(self.triangles)
         else:
+            self.vertex_tree = cKDTree(
+                np.asarray(mesh.vertices)[mesh.referenced_vertices],
+                leafsize=32,
+                balanced_tree=False,
+                compact_nodes=False,
+            )
             self.triangle_tree = triangle_tree(self.triangles)
 
     def query(self, points, max_distance=None, *, cache=None):
@@ -165,28 +165,22 @@ class TriangleIndex:
             raise ValueError("Triangle query expects finite (N,3) points")
         if len(points) == 0:
             return np.empty((0, 3)), np.empty(0), np.empty(0, dtype=int)
-        if max_distance is None:
-            radii = self.vertex_tree.query(points)[0]
-        else:
+        limits = None
+        if max_distance is not None:
             limits = np.broadcast_to(np.asarray(max_distance, dtype=float), (len(points),))
             if np.any(limits < 0) or np.isnan(limits).any():
                 raise ValueError("Distance limits must be nonnegative")
-            # A vertex beyond every row's limit cannot tighten any box.
-            # cKDTree reports infinity for a miss, including an exact tie
-            # at the cutoff, so clipping still gives the same row radius.
-            radii = self.vertex_tree.query(points, distance_upper_bound=limits.max())[0]
-            np.minimum(radii, limits, out=radii)
-        radii += 1e-10
-        boxes = np.column_stack((points - radii[:, None], points + radii[:, None]))
         if self.backend == "native":
             from trimesh.constants import tol
 
-            # Traverse the same boxes and reduce hits in the leaves. No
-            # point-face arrays or per-frame candidate cache are needed.
+            # The hierarchy tightens each box as it encounters vertices
+            # and reduces hits in the leaves, without point-face arrays.
+            if limits is None:
+                limits = np.full(len(points), np.inf)
             closest, squared, ids = _native.project(
                 self.triangle_tree,
                 np.ascontiguousarray(points),
-                np.ascontiguousarray(boxes),
+                np.ascontiguousarray(limits),
                 tol.zero,
             )
             distances = np.frombuffer(squared, dtype=np.float64)
@@ -197,6 +191,16 @@ class TriangleIndex:
                 np.frombuffer(ids, dtype=np.int64).astype(int, copy=False),
             )
 
+        if limits is None:
+            radii = self.vertex_tree.query(points)[0]
+        else:
+            # A vertex beyond every row's limit cannot tighten any box.
+            # cKDTree reports infinity for a miss, including an exact tie
+            # at the cutoff, so clipping still gives the same row radius.
+            radii = self.vertex_tree.query(points, distance_upper_bound=limits.max())[0]
+            np.minimum(radii, limits, out=radii)
+        radii += 1e-10
+        boxes = np.column_stack((points - radii[:, None], points + radii[:, None]))
         result = np.full_like(points, np.nan)
         distances = np.full(len(points), np.inf)
         triangle_ids = np.full(len(points), -1, dtype=int)
