@@ -2,8 +2,15 @@ import numpy as np
 import pytest
 
 from omnicalib.geometry import transform_points
-from omnicalib.kinematics import Robot
+from omnicalib.kinematics import Robot, _rotation_screw
 from omnicalib.observability import jacobian
+
+
+def test_rotation_screw_matches_spatial_cross_product_exactly():
+    rng = np.random.default_rng(210)
+    for axis, origin in rng.normal(size=(32, 2, 3)):
+        expected = np.concatenate((-np.cross(axis, origin), axis))
+        np.testing.assert_array_equal(_rotation_screw(axis, origin), expected)
 
 
 def test_urdf_origin_axis_and_mimic(tmp_path):

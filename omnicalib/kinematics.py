@@ -25,6 +25,15 @@ class Joint:
     offset: float = 0.0
 
 
+def _rotation_screw(axis, origin):
+    """Spatial twist [origin cross axis, axis] for one revolute joint."""
+    # FK evaluates one vector pair at a time. Avoid the broadcasting and
+    # concatenation overhead of a general array cross product in this loop.
+    x, y, z = origin
+    wx, wy, wz = axis
+    return np.array([y * wz - z * wy, z * wx - x * wz, x * wy - y * wx, wx, wy, wz])
+
+
 class Robot:
     def __init__(self, root, joints):
         self.root = root
@@ -113,7 +122,7 @@ class Robot:
                 jac = screws[joint.parent].copy()
                 axis = before[:3, :3] @ joint.axis
                 if joint.kind in ("revolute", "continuous"):
-                    screw = np.r_[-np.cross(axis, before[:3, 3]), axis]
+                    screw = _rotation_screw(axis, before[:3, 3])
                     jac += screw[:, None] * coeff
                 elif joint.kind == "prismatic":
                     jac[:3] += axis[:, None] * coeff
