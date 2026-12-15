@@ -2,7 +2,6 @@
 """Compare exact query outputs and timings against a trusted Git revision."""
 
 import argparse
-import hashlib
 import importlib
 import importlib.util
 import io
@@ -19,22 +18,15 @@ from statistics import median
 
 import numpy as np
 
-from omnicalib.proximity import TriangleIndex
-from omnicalib.reporting import environment_versions, write_json
-
-
-def source_fingerprint(directory):
-    digest = hashlib.sha256()
-    for path in sorted(directory.glob("*.py")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+from omnicalib.proximity import TriangleIndex, triangle_backend
+from omnicalib.reporting import environment_versions, source_fingerprint, write_json
 
 
 def execution_policy():
     from rtree import core
 
     return {
+        "candidate_triangle_backend": triangle_backend(),
         "thread_variables": {
             name: os.environ.get(name) for name in (
                 "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",

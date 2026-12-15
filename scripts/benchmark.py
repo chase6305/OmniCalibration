@@ -21,25 +21,24 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 
 from omnicalib.assets import run_asset_demo
+from omnicalib.proximity import triangle_backend
 from omnicalib.render import DepthNoise
+from omnicalib.reporting import source_fingerprint as package_fingerprint
 from omnicalib.reporting import write_json
 
 # Load numerical modules before recording a source snapshot. Later edits to
 # working files do not alter this benchmark process's imported implementation.
-for module_name in ("dataset", "excitation", "proximity"):
+for module_name in ("dataset", "excitation"):
     importlib.import_module(f"omnicalib.{module_name}")
 
 
 def source_fingerprint(root):
-    digest = hashlib.sha256()
-    for path in sorted((root / "omnicalib").glob("*.py")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+    return package_fingerprint(root / "omnicalib")
 
 
 def verify_resume_inputs(
-    directory, previous, plan, seeds, fingerprint, environment, root, asset_root_override=None
+    directory, previous, plan, seeds, fingerprint, environment, root, asset_root_override=None,
+    *, backend=None,
 ):
     """Refuse stale caches before changing an existing batch's metadata."""
     for name, old, new in (
@@ -47,6 +46,7 @@ def verify_resume_inputs(
         ("plan", previous["plan"], plan),
         ("seeds", sorted(previous["seeds"]), sorted(seeds)),
         ("environment", previous["environment"], environment),
+        ("triangle backend", previous.get("triangle_backend"), backend),
     ):
         if old != new:
             raise ValueError(f"Resume {name} differs; use a new output directory")
@@ -185,6 +185,7 @@ def main():
     records = []
     manifest = {
         "source_sha256": fingerprint,
+        "triangle_backend": triangle_backend(),
         "plan": plan,
         "seeds": seeds,
         "environment": {
@@ -212,6 +213,7 @@ def main():
                 manifest["environment"],
                 root,
                 args.asset_root,
+                backend=manifest["triangle_backend"],
             )
         except (ValueError, FileNotFoundError) as error:
             raise SystemExit(str(error)) from None
@@ -223,9 +225,10 @@ def main():
         snapshot.mkdir(parents=True)
         for folder in ("omnicalib", "configs"):
             shutil.copytree(
-                root / folder, snapshot / folder, ignore=shutil.ignore_patterns("__pycache__")
+                root / folder, snapshot / folder,
+                ignore=shutil.ignore_patterns("__pycache__", "*.so", "*.pyd"),
             )
-        for filename in ("pyproject.toml", "requirements-lock.txt"):
+        for filename in ("pyproject.toml", "setup.py", "requirements-lock.txt"):
             shutil.copy2(root / filename, snapshot / filename)
         shutil.copy2(Path(__file__), snapshot / "benchmark.py")
     input_configs = {}

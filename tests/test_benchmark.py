@@ -7,7 +7,7 @@ import pytest
 from scripts.benchmark import verify_resume_inputs
 
 
-@pytest.mark.parametrize("changed", ["config", "urdf", "mesh", "plan"])
+@pytest.mark.parametrize("changed", ["config", "urdf", "mesh", "plan", "backend", "binary"])
 def test_changed_inputs_cannot_reuse_a_frozen_batch(tmp_path, changed):
     assets = tmp_path / "asset"
     assets.mkdir()
@@ -48,10 +48,17 @@ def test_changed_inputs_cannot_reuse_a_frozen_batch(tmp_path, changed):
     )
     args = [output, previous, plan, [7], "source", previous["environment"], tmp_path]
     verify_resume_inputs(*args)
-    if changed == "plan":
+    backend = {"name": "native", "binary_sha256": "first"}
+    previous["triangle_backend"] = backend.copy()
+    verify_resume_inputs(*args, backend=backend)
+    if changed == "backend":
+        backend = {"name": "rtree"}
+    elif changed == "binary":
+        backend["binary_sha256"] = "rebuilt"
+    elif changed == "plan":
         plan["purpose"] = "changed experiment"
     else:
         path = {"config": config, "urdf": urdf, "mesh": mesh}[changed]
         path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(ValueError, match="differs"):
-        verify_resume_inputs(*args)
+        verify_resume_inputs(*args, backend=backend)

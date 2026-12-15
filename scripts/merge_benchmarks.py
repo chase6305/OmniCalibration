@@ -25,10 +25,12 @@ def main():
     fingerprint = first["source_sha256"]
     canonical_plan = json.dumps(first["plan"], sort_keys=True)
     if any(
-        m["source_sha256"] != fingerprint or json.dumps(m["plan"], sort_keys=True) != canonical_plan
+        m["source_sha256"] != fingerprint
+        or m.get("triangle_backend") != first.get("triangle_backend")
+        or json.dumps(m["plan"], sort_keys=True) != canonical_plan
         for m in manifests
     ):
-        raise SystemExit("Cannot combine different implementations/plans")
+        raise SystemExit("Cannot combine different implementations, triangle backends or plans")
     expected_configs = {
         name: (value["sha256"], value["urdf_sha256"])
         for name, value in first.get("input_configs", {}).items()

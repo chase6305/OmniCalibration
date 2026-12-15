@@ -1,5 +1,6 @@
 """Strict, atomic JSON artifacts and environment metadata."""
 
+import hashlib
 import importlib.metadata
 import json
 import platform
@@ -7,6 +8,15 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+
+
+def source_fingerprint(directory):
+    """Hash all numerical sources, preserving digests of Python-only snapshots."""
+    digest = hashlib.sha256()
+    for path in sorted([*directory.glob("*.py"), *directory.glob("*.cpp")]):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def json_safe(value):

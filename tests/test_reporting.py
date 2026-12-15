@@ -1,9 +1,24 @@
+import hashlib
 import json
 
 import numpy as np
 import pytest
 
-from omnicalib.reporting import write_json
+from omnicalib.reporting import source_fingerprint, write_json
+
+
+def test_numerical_source_includes_native_code_and_preserves_older_hashes(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"old")
+    legacy = hashlib.sha256(b"a.pyold").hexdigest()
+    assert source_fingerprint(tmp_path) == legacy
+    (tmp_path / "b.cpp").write_bytes(b"native")
+    expected = hashlib.sha256(b"a.pyoldb.cppnative").hexdigest()
+    assert source_fingerprint(tmp_path) == expected
+    # Binaries are tracked separately by the execution environment.
+    (tmp_path / "b.so").write_bytes(b"compiled")
+    assert source_fingerprint(tmp_path) == expected
+    (tmp_path / "b.cpp").write_bytes(b"updated")
+    assert source_fingerprint(tmp_path) != expected
 
 
 def test_json_reports_are_strict_and_numpy_compatible(tmp_path):

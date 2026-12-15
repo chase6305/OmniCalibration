@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from omnicalib.reporting import write_json
+from omnicalib.reporting import source_fingerprint, write_json
 
 
 def read_json(path):
@@ -16,14 +16,6 @@ def read_json(path):
         raise ValueError(f"Nonstandard JSON number {value} in {path}")
 
     return json.loads(path.read_text(), parse_constant=invalid)
-
-
-def source_hash(directory):
-    digest = hashlib.sha256()
-    for path in sorted(directory.glob("*.py")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 def audit_continuations(value, budget):
@@ -55,8 +47,8 @@ def main():
     manifest = read_json(args.directory / "manifest.json")
     fingerprint = manifest["source_sha256"]
     snapshot = args.directory / "source_snapshots" / fingerprint
-    assert source_hash(snapshot / "omnicalib") == fingerprint, "Frozen source digest mismatch"
-    current_hash = source_hash(Path(__file__).resolve().parents[1] / "omnicalib")
+    assert source_fingerprint(snapshot / "omnicalib") == fingerprint, "Frozen source digest mismatch"
+    current_hash = source_fingerprint(Path(__file__).resolve().parents[1] / "omnicalib")
     for config in manifest["input_configs"].values():
         frozen = snapshot / "input_configs" / f"{config['sha256']}.json"
         assert hashlib.sha256(frozen.read_bytes()).hexdigest() == config["sha256"], (
