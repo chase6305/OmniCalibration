@@ -4,6 +4,9 @@
 
 | 目的 | 计划 | 规模 | 结果目录（相对仓库） |
 |---|---|---:|---|
+| [模型复用与重复标定](MODEL_REUSE.md) | 保存的八帧观测、三组可见表面案例 | 回放 78 对，整批计时 6 对 | `outputs/icp_gate_20261215/asset_study` |
+| [提前查询图像缓存](MODEL_REUSE.md#image-cache-hits) | 三组八帧图像、五组双臂案例 | 全命中 12 对，无缓存 21 对，整批计时 6 对 | `outputs/icp_gate_20261215/pose_study` |
+| [两种缓存联合回归](MODEL_REUSE.md#regression-checks) | `benchmark_throughput.json`、`benchmark_final.json`、`benchmark_budget_v032.json` | 原生 360 例，其中 56 例另用 R 树复核 | `outputs/icp_gate_20261215/pose_study/batch*` |
 | [精确 ICP 双后端回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 每个后端 56 | `outputs/icp_gate_20261215/{candidate56,fallback56}` |
 | [原生后端历史回归](ICP_SEARCH.md#additional-historical-comparisons) | `configs/benchmark_final.json`、`configs/benchmark_budget_v032.json` | 240 和 64 | `outputs/icp_gate_20261215/{candidate240,candidate64}` |
 | [交替回放和无缓存渲染](results/icp_acceleration.json) | `scripts/benchmark_{replay,render}.py` | 回放 114 对，渲染 12 对 | `outputs/icp_gate_20261215` |
@@ -50,6 +53,10 @@ v0.3.2 的 64 次结果见 [预算验证](BUDGET_v032.md)，v0.3.1 的续算对�
 部分完成的合并批次也能续跑。使用原计划和合并后的种子集合，把 `--output` 指向合并目录。脚本核验记录时一次提取所需统计量，再按计划中的场景和种子顺序汇总。使用 `--case` 时仍检查整个批次，只统计选中的场景。普通检查点和合并后的短文件名都能识别。已有重复记录或缺失 manifest 时，脚本会在写入前停止，保留原始数据供检查。
 
 同一进程反复渲染相同场景时，可向 `benchmark.py` 传入 `--render-cache-mib 128`。默认值为 0，关闭缓存。此预算只覆盖保留的无噪声深度、标签和法向量数组，网格、渲染器和求解器还需额外内存。各案例分别生成噪声、选择观测并拟合。缓存随进程退出而释放，续跑可调整容量。做渲染性能对照时请使用[独立的无缓存测量脚本](../scripts/benchmark_render.py)。
+
+同一机器人连续拟合时还可开启 [`--reuse-model`](MODEL_REUSE.md)。它默认关闭，每个进程最多保留一套模型和三角形索引，所占内存单独计算。每次复用前会核对 URDF、连杆顺序、几何类型、网格实际路径和文件摘要。模型变化时重新加载。每个案例独立采样、生成噪声和求解。续跑和合并时，清单字段 `model_reuse_modes` 记录各次运行的开关取值。更换数值源码或三角形后端后，请另建输出目录。
+
+测量重复渲染时，可给 `scripts/benchmark_render.py` 添加 `--warm-cache-mib 128`。两端版本都需支持图像缓存。脚本先填充缓存，再计时回放同一序列，要求每帧都命中且图像摘要一致。省略此参数即可单独测量无缓存渲染。两种测量的[逐次结果](results/model_reuse.json)分开记录。
 
 合并器拒绝不同数值源码、运行环境、计划、配置或 URDF。合并后的清单只记录一套依赖版本，环境不同的分片请分别保留。合并时复用已校验的原始 JSON 字节，逐个原子替换检查点。含重复键或非有限数值的旧记录仍按原有规则重新序列化，重复键取最后一个值，非有限数值写为 `null`。
 

@@ -101,8 +101,15 @@ covers the package's Python and C++ sources. Earlier Python-only snapshots
 retain their original digest. A separate manifest entry records the selected
 search backend and the native binary's SHA-256 when present. Resume and merge
 check these values and the recorded Python and dependency versions. Use a
-**new output directory** after changing the implementation or binary. Source snapshots and review bundles include
-`setup.py` and omit compiled extensions.
+**new output directory** after changing the implementation or binary.
+Source snapshots and review bundles include `setup.py` and omit compiled
+extensions.
+
+The two optional caches have independent lifetimes and memory costs.
+[`--reuse-model`](MODEL_REUSE.md) retains one model per worker, including
+its search indices. [`--render-cache-mib`](ICP_SEARCH.md#rendering-and-reuse)
+limits the retained pixel arrays. Both start empty on resume. The manifest
+records all model reuse settings and pixel budgets used across shards.
 
 Rendered batches can retain substantial mesh memory. Increase concurrent
 processes gradually while checking available RAM; CPU count alone does not

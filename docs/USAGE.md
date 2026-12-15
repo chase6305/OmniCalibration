@@ -14,6 +14,8 @@
 
 输出中的 `name` 为 `native` 或 `rtree`。如需复核回退路径，在相应命令前加 `OMNICALIB_DISABLE_NATIVE=1`。编辑 `_bvh.cpp` 后需要重新安装才能使用新版原生索引。两条路径都可用于回放，渲染后端单独选择。详见[搜索和计时方法](ICP_SEARCH.md)。
 
+在同一进程内连续标定同一台机器人时，可给 `calibrate_dataset` 或 `run_asset_demo` 传入同一个 `ModelCache`。批量实验可给 `scripts/benchmark.py` 添加 `--reuse-model`。默认每次重新加载。详见[使用示例、文件校验与内存开销](MODEL_REUSE.md)。
+
 ## 选择机器人配置
 
 | 配置 | 待估计关节零偏 | 数据根坐标 | 相机条件 |

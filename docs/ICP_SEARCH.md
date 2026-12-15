@@ -1,5 +1,11 @@
 # Exact ICP replay
 
+This study measured the numerical code at `25480fc` with the replay
+runner at `3a46130`. The [follow-up study](MODEL_REUSE.md) covers
+fresh and repeated fits at `dde264a` and faster image cache lookups at
+`e4d4ee8`. Each study uses its own paired baseline to account for changing
+machine load.
+
 On the three synthetic Marvin datasets, robust calibration took **1.30–1.95 s**
 with the native triangle index. The same calls took **16.78–31.22 s** on
 [main at `3c15945`](https://github.com/chase6305/OmniCalibration/commit/3c159456b2aec0d8df4ccceab75dbb0187ed8d3b).
@@ -192,9 +198,12 @@ still apply to the first intersection's optical depth. A complete miss yields
 an empty depth image with background labels on either backend.
 
 The benchmark flag `--render-cache-mib N` enables a process-local cache of
-clean depth, link IDs and camera normals. It defaults to zero. Keys include
-the posed vertex and face bytes, link boundaries, geometry scale, camera
-pose, intrinsics and backend. Hits return independent copies. Noise,
+clean depth, link IDs and camera normals. It defaults to zero. The original
+cache looked up posed triangles. Since `e4d4ee8`, the renderer fingerprints
+the local geometry and camera once per fixed sequence, then checks actual
+link transforms, intrinsics and backend before assembling the world mesh.
+See [image cache measurements](MODEL_REUSE.md#image-cache-hits).
+Hits return independent copies. Noise,
 selection and fitting run separately for every case. The limit covers retained
 pixel arrays only. Meshes, solver arrays, transient copies and cache bookkeeping
 need additional memory.

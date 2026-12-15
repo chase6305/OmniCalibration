@@ -32,8 +32,13 @@ Installation builds an optional single-threaded C++11 index for triangle
 matching when a compiler is available. The locked environment also supports
 the R-tree fallback. Set `OMNICALIB_DISABLE_NATIVE=1` before starting Python
 to select that path. On three synthetic Marvin datasets the native index
-and solver changes sped up [single-CPU replay](docs/ICP_SEARCH.md) by
-12.95–16.68× relative to `3c15945`, with identical non-timing report fields.
+and solver changes sped up [single-CPU replay](docs/MODEL_REUSE.md#default-calls-against-main)
+by 13.95–18.40× relative to `3c15945`, with identical non-timing report fields.
+Each fit loaded a fresh model. For repeated fits of the same robot,
+[`--reuse-model`](docs/MODEL_REUSE.md) lets `scripts/benchmark.py` keep
+one verified model and its search indices in memory between calls. When
+several trials render the same poses, [`--render-cache-mib 128`](docs/MODEL_REUSE.md#image-cache-hits)
+can also retain up to 128 MiB of clean pixels. Both options default to off.
 
 ## Calibrate one or both arms
 
@@ -86,5 +91,6 @@ remain standalone numerical examples.
 | [Method and scope](docs/REPRODUCTION.md) | Paper mapping, assumptions, observability, missing components |
 | [Experiments](docs/EXPERIMENTS.md) | Frozen plans, results, audits, and historical comparisons |
 | [Exact ICP replay](docs/ICP_SEARCH.md) | Triangle search, rendering, memory limits and regression results |
+| [Model reuse](docs/MODEL_REUSE.md) | Repeated fits, cache invalidation, timings and memory use |
 | [Continuation validation](docs/BUDGET_v032.md) | Budgets, fallback behavior, 64 synthetic trials |
 | [Development](docs/DEVELOPMENT.md) | Source map, provenance, [refactor checks](docs/READABILITY.md) |

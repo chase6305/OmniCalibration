@@ -1,0 +1,1229 @@
+{
+  "baseline_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+  "baseline_source_sha256": "c944a01e77f8b67fa1c926881f2079ea52ed92234574ec5362045d4e9584a3f2",
+  "previous_commit": "9a6741e2b45ade6a98b96bc2eb28423a9846d8b1",
+  "previous_source_sha256": "4caad28521b4629ffdf8cd22e369a07947525f5b0825e850ced51a0176f4ea3a",
+  "candidate_commit": "dde264a966a5ec6f08663b85cd603978a99ac2bc",
+  "candidate_source_sha256": "93fe59fa7606eafe7c96b1de31a4a3cee8a428a340ce8e12fb60d03fd8270645",
+  "environment": {
+    "python": "3.10.0",
+    "numpy": "1.26.4",
+    "scipy": "1.15.3",
+    "trimesh": "4.12.2",
+    "rtree": "1.4.1",
+    "embreex": "4.4.0.post1"
+  },
+  "platform": {
+    "os": "Linux",
+    "machine": "x86_64",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+    "cxx": "g++ 11.4.0",
+    "extension_source_sha256": "d4e796248bf264fddcea4857d0b42a6234ea9df3b9c354bd637a77febc259563",
+    "build_script_sha256": "8bf8101bdf1c13ee1ac71295ff951f3c5a6df8f617fd2fafc5ae578ebadf8545"
+  },
+  "inputs": {
+    "left": {
+      "dataset_sha256": "1645c7d37b239d1955239842d036669708bf37420a9d5dfd9e545c0b038917bc",
+      "config_sha256": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+      "frames": 8,
+      "points": 9970
+    },
+    "right": {
+      "dataset_sha256": "45b0d54f43084b94a3bd9d43b48770e89941c4bb17b3ed1c0b9cef442cd27137",
+      "config_sha256": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+      "frames": 8,
+      "points": 9897
+    },
+    "dual": {
+      "dataset_sha256": "eb685894cf21865a0ad3ba185e6d9318705fa934fd7bc4a9a3dffc88ee8308d7",
+      "config_sha256": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+      "frames": 8,
+      "points": 13169
+    }
+  },
+  "native_backend": {
+    "name": "native",
+    "binary_sha256": "dbc325efb638cfbb90654bda88443c737bfdb555c7d62bfdcfa4382c30efe888"
+  },
+  "method": "Single logical CPU, one thread. Same saved eight-frame observations and calibration settings. Timed calls include any loads and index builds, source checks, fitting and report construction. No rendering or report writes in timed calls. Alternating order with a full collection before each call. Speedup is the ratio of medians, retaining the first call.",
+  "solver_options": {
+    "trim_start_iteration": 2,
+    "uncertainty_step_fraction": 0.05,
+    "step_relaxation": 0.5
+  },
+  "replay": {
+    "default_native_vs_main": {
+      "pairs_per_arm": 6,
+      "reference_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+      "reference_backend": "rtree",
+      "candidate_backend": "native",
+      "candidate_reuse": false,
+      "arms": {
+        "left": {
+          "timings_seconds": {
+            "baseline": [23.818993163993582, 23.789327386999503, 24.10082916705869, 23.28382765711285, 23.67487100698054, 29.26081407489255],
+            "optimized": [1.3237577280960977, 1.3215764570049942, 1.2904266780242324, 1.2891360479407012, 1.3838651720434427, 1.5393148220609874]
+          },
+          "baseline_median_seconds": 23.804160275496542,
+          "optimized_median_seconds": 1.322667092550546,
+          "speedup": 17.99709118762011,
+          "faster_pairs": 6,
+          "differing_fields": 0
+        },
+        "right": {
+          "timings_seconds": {
+            "baseline": [19.94142519007437, 18.465403883019462, 17.828621400054544, 17.822526240022853, 17.006278238957748, 17.26164535386488],
+            "optimized": [1.309708173852414, 1.4031718578189611, 0.9515228259842843, 0.9502734399866313, 0.9302470730617642, 0.9861774530727416]
+          },
+          "baseline_median_seconds": 17.8255738200387,
+          "optimized_median_seconds": 0.968850139528513,
+          "speedup": 18.398690460749112,
+          "faster_pairs": 6,
+          "differing_fields": 0
+        },
+        "dual": {
+          "timings_seconds": {
+            "baseline": [14.183194400044158, 13.846714914077893, 13.32049767090939, 13.468614575918764, 13.554340936010703, 13.028102105017751],
+            "optimized": [0.9867783850058913, 0.9497028880286962, 1.0091223120689392, 1.0471363740507513, 0.9310002438724041, 0.9211842350196093]
+          },
+          "baseline_median_seconds": 13.511477755964734,
+          "optimized_median_seconds": 0.9682406365172938,
+          "speedup": 13.954669166298109,
+          "faster_pairs": 6,
+          "differing_fields": 0
+        }
+      }
+    },
+    "default_rtree_vs_main": {
+      "pairs_per_arm": 4,
+      "reference_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+      "reference_backend": "rtree",
+      "candidate_backend": "rtree",
+      "candidate_reuse": false,
+      "arms": {
+        "left": {
+          "timings_seconds": {
+            "baseline": [23.529386173933744, 23.613867413951084, 22.945843056077138, 23.256081517087296],
+            "optimized": [4.0925634619779885, 4.11893850308843, 4.051255288068205, 4.050447405083105]
+          },
+          "baseline_median_seconds": 23.39273384551052,
+          "optimized_median_seconds": 4.071909375023097,
+          "speedup": 5.744905323532116,
+          "faster_pairs": 4,
+          "differing_fields": 0
+        },
+        "right": {
+          "timings_seconds": {
+            "baseline": [15.734482714906335, 16.40091578802094, 16.4673856459558, 16.31505608302541],
+            "optimized": [3.2240398640278727, 3.4090005320031196, 3.314629314932972, 3.3346933100838214]
+          },
+          "baseline_median_seconds": 16.357985935523175,
+          "optimized_median_seconds": 3.324661312508397,
+          "speedup": 4.92019619381361,
+          "faster_pairs": 4,
+          "differing_fields": 0
+        },
+        "dual": {
+          "timings_seconds": {
+            "baseline": [12.503226407105103, 12.680006307084113, 12.65182511205785, 12.578589101089165],
+            "optimized": [2.987344882916659, 2.949102381011471, 2.9765084530226886, 2.9535978559870273]
+          },
+          "baseline_median_seconds": 12.615207106573507,
+          "optimized_median_seconds": 2.965053154504858,
+          "speedup": 4.254631013075431,
+          "faster_pairs": 4,
+          "differing_fields": 0
+        }
+      }
+    },
+    "native_reuse_vs_previous": {
+      "pairs_per_arm": 12,
+      "reference_commit": "9a6741e2b45ade6a98b96bc2eb28423a9846d8b1",
+      "reference_backend": "native",
+      "candidate_backend": "native",
+      "candidate_reuse": true,
+      "arms": {
+        "left": {
+          "timings_seconds": {
+            "baseline": [1.3175173799972981, 1.261411908082664, 1.2693632279988378, 1.2848920309916139, 1.2527852507773787, 1.29310388606973, 1.2770816029515117, 1.9674307331442833, 1.987989204004407, 1.3020603598561138, 1.3131692940369248, 1.3250048670452088],
+            "optimized": [1.2977887431625277, 1.1538214550819248, 1.367056060116738, 1.137434263015166, 1.1316575349774212, 1.140587504953146, 1.1968750001396984, 1.2569718149024993, 1.1723010761197656, 1.179179566912353, 1.2334637669846416, 1.1885403650812805]
+          },
+          "baseline_median_seconds": 1.2975821229629219,
+          "optimized_median_seconds": 1.1838599659968168,
+          "speedup": 1.0960604803207028,
+          "faster_pairs": 11,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 11,
+            "misses": 1
+          }
+        },
+        "right": {
+          "timings_seconds": {
+            "baseline": [0.9396051170770079, 0.9313980240840465, 0.8966023570392281, 0.91284738201648, 0.9249484799802303, 0.904962494969368, 0.9170320618432015, 0.9365077700931579, 0.9124449470546097, 0.9169590368401259, 0.906873278087005, 0.8992715429048985],
+            "optimized": [0.9294554579537362, 0.7905800431035459, 0.7885350498836488, 0.7682956729549915, 0.7658879160881042, 0.7828242180403322, 0.7803924009203911, 0.7669521130155772, 0.7712310759816319, 0.7643395089544356, 0.7629386920016259, 0.763671533903107]
+          },
+          "baseline_median_seconds": 0.9149032094283029,
+          "optimized_median_seconds": 0.7697633744683117,
+          "speedup": 1.1885512350600491,
+          "faster_pairs": 12,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 11,
+            "misses": 1
+          }
+        },
+        "dual": {
+          "timings_seconds": {
+            "baseline": [0.9919886749703437, 0.9828195539303124, 0.9488418758846819, 0.9592680418863893, 0.9572036617901176, 0.9701305739581585, 0.9801920088939369, 0.9920512968674302, 0.9679776278790087, 1.0046281889081001, 0.9861187487840652, 1.0394355040043592],
+            "optimized": [0.9548798771575093, 0.7879584161564708, 0.7512450099457055, 0.7351443250663579, 0.774910433916375, 0.7451047240756452, 0.7456026910804212, 0.7732550830114633, 0.8216297239996493, 0.7600805729161948, 0.7978777741082013, 0.7837511459365487]
+          },
+          "baseline_median_seconds": 0.9815057814121246,
+          "optimized_median_seconds": 0.7740827584639192,
+          "speedup": 1.2679597506600113,
+          "faster_pairs": 12,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 11,
+            "misses": 1
+          }
+        }
+      }
+    },
+    "rtree_reuse_vs_previous": {
+      "pairs_per_arm": 4,
+      "reference_commit": "9a6741e2b45ade6a98b96bc2eb28423a9846d8b1",
+      "reference_backend": "rtree",
+      "candidate_backend": "rtree",
+      "candidate_reuse": true,
+      "arms": {
+        "left": {
+          "timings_seconds": {
+            "baseline": [4.469715508166701, 4.128319663926959, 4.16489689797163, 4.288280945038423],
+            "optimized": [4.285044300137088, 3.970797810005024, 4.056466689100489, 4.143746001878753]
+          },
+          "baseline_median_seconds": 4.2265889215050265,
+          "optimized_median_seconds": 4.100106345489621,
+          "speedup": 1.0308486086353696,
+          "faster_pairs": 4,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 3,
+            "misses": 1
+          }
+        },
+        "right": {
+          "timings_seconds": {
+            "baseline": [3.5493783159181476, 3.3742961050011218, 3.506490483880043, 3.501316607929766],
+            "optimized": [3.4692167500033975, 3.1858063300605863, 3.221948144957423, 3.257242383202538]
+          },
+          "baseline_median_seconds": 3.5039035459049046,
+          "optimized_median_seconds": 3.2395952640799806,
+          "speedup": 1.0815868218957856,
+          "faster_pairs": 4,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 3,
+            "misses": 1
+          }
+        },
+        "dual": {
+          "timings_seconds": {
+            "baseline": [3.3387689529918134, 3.1101434770971537, 3.139626762131229, 3.19163576210849],
+            "optimized": [3.1223279999103397, 2.7860832379665226, 2.822649500099942, 2.7273117559961975]
+          },
+          "baseline_median_seconds": 3.1656312621198595,
+          "optimized_median_seconds": 2.8043663690332323,
+          "speedup": 1.1288222883699637,
+          "faster_pairs": 4,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 3,
+            "misses": 1
+          }
+        }
+      }
+    }
+  },
+  "execution_policy": {
+    "thread_variables": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1"
+    },
+    "cpu_affinity": [5],
+    "libspatialindex": "2.1.0",
+    "garbage_collection": {
+      "automatic_enabled": true,
+      "thresholds": [700, 10, 10],
+      "before_each_timed_call": "full collection, excluded from elapsed time"
+    }
+  },
+  "runner_sha256": {
+    "benchmark.py": "ec9e3b61b0c3b26b80adb8c0eeec099a6923c86f5c3ea37262d186ac95f38e60",
+    "benchmark_replay.py": "6103f7205db51ca4835414c83bf02e8c344eb6332ea4e8d636d44f9225463a50",
+    "benchmark_lifetime.py": "6ad1d9ea7a719f707191590a2bb6ad83826309859125e77895e9dbf0609ca419",
+    "compare_benchmarks.py": "ced3284cf8317b912dbcdfe33c56aa6c9dbfd93c361848cdad0672f160e1a69c",
+    "audit_results.py": "78f9959c988227403749b0072643f349eb396a1e441b3928e3b577b159468947"
+  },
+  "repeated_processes": {
+    "scope": "Five calls per isolated Linux worker. Baseline reloads. Candidate keeps one model from the first call. Default GC or full collection before each call. All workers collect at startup and after the final cache release. One peak per worker measured with getrusage.",
+    "calls_per_worker": 5,
+    "reference_commit": "9a6741e2b45ade6a98b96bc2eb28423a9846d8b1",
+    "arms": {
+      "left": {
+        "baseline_default": {
+          "peak_rss_bytes": 250949632,
+          "elapsed_seconds": [1.3399594319052994, 1.3542224750854075, 1.3452030641492456, 1.3985504910815507, 1.3473966680467129],
+          "post_call_rss_bytes": [186974208, 226299904, 219250688, 227229696, 218095616],
+          "live_trimesh_after_cleanup": 0
+        },
+        "baseline_gc": {
+          "peak_rss_bytes": 210124800,
+          "elapsed_seconds": [1.3104977030307055, 1.3226787762250751, 1.3465841999277472, 1.3144219699315727, 1.3667229490820318],
+          "post_call_rss_bytes": [177369088, 177545216, 190332928, 208187392, 187723776],
+          "live_trimesh_after_cleanup": 0
+        },
+        "optimized_default": {
+          "peak_rss_bytes": 210186240,
+          "elapsed_seconds": [1.3414957239292562, 1.241667244117707, 1.2082012230530381, 1.2576722709927708, 1.2011627000756562],
+          "post_call_rss_bytes": [210231296, 210391040, 210432000, 210518016, 210554880],
+          "live_trimesh_after_cleanup": 0
+        },
+        "optimized_gc": {
+          "peak_rss_bytes": 210104320,
+          "elapsed_seconds": [1.3828759661410004, 1.2046614149585366, 1.1918485520873219, 1.1889262748882174, 1.175959065090865],
+          "post_call_rss_bytes": [210227200, 210337792, 210378752, 210448384, 210497536],
+          "live_trimesh_after_cleanup": 0
+        }
+      },
+      "right": {
+        "baseline_default": {
+          "peak_rss_bytes": 295600128,
+          "elapsed_seconds": [0.9506572361569852, 0.9387217480689287, 0.9261714669410139, 0.9003213220275939, 0.9396177779417485],
+          "post_call_rss_bytes": [188243968, 223363072, 206180352, 236802048, 273653760],
+          "live_trimesh_after_cleanup": 0
+        },
+        "baseline_gc": {
+          "peak_rss_bytes": 208318464,
+          "elapsed_seconds": [0.9346170609351248, 0.9141630060039461, 0.9230038458481431, 0.9421767990570515, 0.9063764840830117],
+          "post_call_rss_bytes": [187781120, 178565120, 178655232, 178692096, 178774016],
+          "live_trimesh_after_cleanup": 0
+        },
+        "optimized_default": {
+          "peak_rss_bytes": 210481152,
+          "elapsed_seconds": [0.9554696260020137, 0.8171559509355575, 0.8408792591653764, 1.0279149480629712, 0.8221162271220237],
+          "post_call_rss_bytes": [210362368, 210501632, 210550784, 210640896, 210726912],
+          "live_trimesh_after_cleanup": 0
+        },
+        "optimized_gc": {
+          "peak_rss_bytes": 209891328,
+          "elapsed_seconds": [0.9657345691230148, 0.8125925168860704, 0.7782329369802028, 0.7857962299603969, 0.7798939200583845],
+          "post_call_rss_bytes": [209838080, 209915904, 209977344, 210075648, 210141184],
+          "live_trimesh_after_cleanup": 0
+        }
+      },
+      "dual": {
+        "baseline_default": {
+          "peak_rss_bytes": 336408576,
+          "elapsed_seconds": [0.9668365980032831, 0.9538326871115714, 0.9500472820363939, 0.9789736410602927, 0.9506690930575132],
+          "post_call_rss_bytes": [253779968, 284270592, 278040576, 279638016, 280047616],
+          "live_trimesh_after_cleanup": 0
+        },
+        "baseline_gc": {
+          "peak_rss_bytes": 287514624,
+          "elapsed_seconds": [0.9636480419430882, 0.9233921580016613, 0.9570825800765306, 0.9353833890054375, 0.9510435850825161],
+          "post_call_rss_bytes": [255688704, 254943232, 256512000, 256581632, 260861952],
+          "live_trimesh_after_cleanup": 0
+        },
+        "optimized_default": {
+          "peak_rss_bytes": 275812352,
+          "elapsed_seconds": [0.9943508689757437, 0.7484728300478309, 0.7843968200031668, 0.7239985261112452, 0.7601605539675802],
+          "post_call_rss_bytes": [275873792, 275996672, 276131840, 276189184, 276267008],
+          "live_trimesh_after_cleanup": 0
+        },
+        "optimized_gc": {
+          "peak_rss_bytes": 276918272,
+          "elapsed_seconds": [0.9809650359675288, 0.740965120960027, 0.7429505470208824, 0.7371504020411521, 0.725960694020614],
+          "post_call_rss_bytes": [276803584, 276901888, 277004288, 277069824, 277192704],
+          "live_trimesh_after_cleanup": 0
+        }
+      }
+    }
+  },
+  "reproduction": {
+    "locked_tests_passed": 225,
+    "matched_json_reports": 9,
+    "byte_identical_npz_archives": 4,
+    "byte_identical_png": true,
+    "excluded": [
+      "elapsed_s",
+      "render_seconds",
+      "marvin_left_replayed.json dataset directory (both paths validated)"
+    ]
+  },
+  "compatibility": {
+    "focused_suites": [
+      "mesh_sampling",
+      "dataset",
+      "benchmark",
+      "benchmark_replay",
+      "compare_benchmarks",
+      "render"
+    ],
+    "checks": {
+      "compat_rtree13": {
+        "environment": {
+          "python": "3.10.0",
+          "numpy": "1.26.4",
+          "scipy": "1.15.3",
+          "trimesh": "4.12.2",
+          "rtree": "1.3.0",
+          "embreex": "4.4.0.post1"
+        },
+        "backend": "native",
+        "passed": 68,
+        "skipped": 0
+      },
+      "compat_numpy2": {
+        "environment": {
+          "python": "3.10.0",
+          "numpy": "2.2.6",
+          "scipy": "1.15.3",
+          "trimesh": "4.12.2",
+          "rtree": "1.4.1",
+          "embreex": "4.4.0.post1"
+        },
+        "backend": "native",
+        "passed": 68,
+        "skipped": 0
+      },
+      "py312": {
+        "environment": {
+          "python": "3.12.14",
+          "numpy": "2.5.5",
+          "scipy": "1.18.1",
+          "trimesh": "4.12.2",
+          "rtree": "1.4.1",
+          "embreex": "4.4.0.post1"
+        },
+        "backend": "native",
+        "passed": 68,
+        "skipped": 0
+      },
+      "older_trimesh": {
+        "environment": {
+          "python": "3.10.0",
+          "numpy": "1.26.4",
+          "scipy": "1.15.3",
+          "trimesh": "4.4.0",
+          "rtree": "1.4.1",
+          "embreex": "4.4.0.post1"
+        },
+        "backend": "native",
+        "passed": 68,
+        "skipped": 0
+      },
+      "rtree_only": {
+        "environment": {
+          "python": "3.10.0",
+          "numpy": "1.26.4",
+          "scipy": "1.15.3",
+          "trimesh": "4.12.2",
+          "rtree": "1.4.1",
+          "embreex": "4.4.0.post1"
+        },
+        "backend": "rtree",
+        "passed": 67,
+        "skipped": 1
+      }
+    },
+    "core_only": {
+      "environment": {
+        "python": "3.10.0",
+        "numpy": "1.26.4",
+        "scipy": "1.15.3",
+        "trimesh": null,
+        "rtree": null,
+        "embreex": null
+      },
+      "suites": [
+        "mesh_sampling",
+        "dataset",
+        "benchmark",
+        "benchmark_replay",
+        "compare_benchmarks"
+      ],
+      "native_disabled": true,
+      "passed": 45,
+      "skipped": 4
+    },
+    "alternate_replay": {
+      "environment": {
+        "python": "3.12.14",
+        "numpy": "2.5.5",
+        "scipy": "1.18.1",
+        "trimesh": "4.12.2",
+        "rtree": "1.4.1",
+        "embreex": "4.4.0.post1"
+      },
+      "native_backend": {
+        "name": "native",
+        "binary_sha256": "0c40b0c187f74113354d1c91f36e520f9e5fa278d7d68d33f25988747bdb98ac"
+      },
+      "reference_commit": "9a6741e2b45ade6a98b96bc2eb28423a9846d8b1",
+      "comparison": "Baseline versus reuse within the same Python 3.12 environment.",
+      "arms": {
+        "left": {
+          "pairs": 2,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 1,
+            "misses": 1
+          }
+        },
+        "right": {
+          "pairs": 2,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 1,
+            "misses": 1
+          }
+        },
+        "dual": {
+          "pairs": 2,
+          "differing_fields": 0,
+          "model_cache": {
+            "hits": 1,
+            "misses": 1
+          }
+        }
+      }
+    }
+  },
+  "regression": {
+    "56": {
+      "plan": "configs/benchmark_throughput.json",
+      "seeds": [22001, 22002, 22003, 22004],
+      "reference_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+      "backend": "native",
+      "runs": 56,
+      "accepted": 52,
+      "rejected": 4,
+      "reasons": {
+        "rank_deficient": 4
+      },
+      "widest_accepted_error": {
+        "case": "dual_quadratic_axial",
+        "seed": 22003,
+        "max_joint_error_deg": 0.13038985299635103
+      },
+      "verified_assets": 20,
+      "model_cache": {
+        "hits": 47,
+        "misses": 9
+      },
+      "render_cache": {
+        "limit_mib": 128,
+        "retained_pixel_bytes": 99532800,
+        "hits": 224,
+        "misses": 144
+      },
+      "differences_from_reference": 0,
+      "differences_from_previous_native": 0,
+      "exceptions": 0,
+      "accepted_over_0.1_degrees": 1,
+      "asset_digest_sha256": "f42352b7cd6ce6ed8af19d3e2071c47412e8dc37c81eeeef90178fb714418960",
+      "plan_sha256": "f0ef7ac322d09a1bcaf9573e2a72d111251fe24285fff246c4daa44433aa2903",
+      "config_sha256": {
+        "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+        "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+        "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+        "configs/marvin_standalone_left.json": "f56f352026dec190e7773612c3287aa8aed39e14d1767dd56170266b6e19e8fe",
+        "configs/marvin_standalone_right.json": "d15371a74cdbd71364538c270c7c678c7132dde337d4af1747a5ada97f507de0"
+      }
+    },
+    "240": {
+      "plan": "configs/benchmark_final.json",
+      "seeds": [12001, 12002, 12003, 12004, 12005, 12006, 12007, 12008, 12009, 12010, 12012, 12014],
+      "reference_commit": "3933a7d1a2dd339c7964d61320c2f3156b35bba3",
+      "backend": "native",
+      "runs": 240,
+      "accepted": 224,
+      "rejected": 16,
+      "reasons": {
+        "icp_not_converged": 3,
+        "residual_noise_inconsistent": 1,
+        "rank_deficient": 12
+      },
+      "widest_accepted_error": {
+        "case": "dual_quadratic_axial",
+        "seed": 12012,
+        "max_joint_error_deg": 0.09114561808104844
+      },
+      "verified_assets": 19,
+      "model_cache": {
+        "hits": 231,
+        "misses": 9
+      },
+      "render_cache": {
+        "limit_mib": 256,
+        "retained_pixel_bytes": 268185600,
+        "hits": 1056,
+        "misses": 864
+      },
+      "differences_from_reference": 0,
+      "differences_from_previous_native": 0,
+      "exceptions": 0,
+      "accepted_over_0.1_degrees": 0,
+      "asset_digest_sha256": "55569a1093cfa509600544f79a9496641885691249c80e7dd1f9e1224fdfac5f",
+      "plan_sha256": "046a931afdfdb00d82c56cf6a4ff33506b068794c0d358e1137daa88a1e89d18",
+      "config_sha256": {
+        "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+        "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+        "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+        "configs/marvin_standalone_left.json": "f56f352026dec190e7773612c3287aa8aed39e14d1767dd56170266b6e19e8fe"
+      }
+    }
+  },
+  "asset_digest_method": "SHA-256 of sorted lowercase SHA-256 hex strings from audit verified_asset_files values joined by single LF characters, without a trailing LF.",
+  "resume": {
+    "existing": 55,
+    "new_fits": 1,
+    "next_resume_hits": 56,
+    "different_backend_blocked_before_writing": true,
+    "model_reuse_modes": [
+      false,
+      true
+    ],
+    "differences": 0
+  },
+  "paired_cli": {
+    "method": "Six alternating pairs of fresh processes at the candidate commit. Same native backend and 128 MiB render cache. Only --reuse-model differed. Wall time includes Python startup, input and source verification, rendering, calibration and all checkpoint writes. Process CPU and peak RSS from GNU time. All 144 records agree with matching rows in the 56-trial native run after omitting the two elapsed times.",
+    "plan": "configs/benchmark_throughput.json",
+    "case_ids": [
+      "left_visible",
+      "right_visible",
+      "dual_visible"
+    ],
+    "seeds": [22001, 22002, 22003, 22004],
+    "pairs": 6,
+    "model_cache_per_reuse_process": {
+      "hits": 9,
+      "misses": 3
+    },
+    "measurements": {
+      "fresh": {
+        "wall_seconds": [32.163812321, 31.610977472, 31.917121622, 31.515808451, 31.032715832, 31.516111948],
+        "cpu_seconds": [32.15, 31.59, 31.9, 31.5, 31.02, 31.5],
+        "peak_rss_bytes": [530636800, 528707584, 535445504, 529125376, 551948288, 534515712],
+        "render": {
+          "hits": 0,
+          "misses": 96,
+          "retained_pixel_bytes": 66355200
+        },
+        "median_wall_seconds": 31.56354471,
+        "median_cpu_seconds": 31.545,
+        "median_peak_rss_bytes": 532576256.0
+      },
+      "reuse": {
+        "wall_seconds": [30.281820678, 30.692366689, 30.468516112, 30.491872155, 29.929603597, 29.562937471],
+        "cpu_seconds": [30.26, 30.68, 30.46, 30.48, 29.92, 29.55],
+        "peak_rss_bytes": [498475008, 522629120, 529129472, 499937280, 527347712, 517152768],
+        "render": {
+          "hits": 0,
+          "misses": 96,
+          "retained_pixel_bytes": 66355200
+        },
+        "median_wall_seconds": 30.375168395,
+        "median_cpu_seconds": 30.36,
+        "median_peak_rss_bytes": 519890944.0
+      }
+    },
+    "faster_pairs": 6,
+    "speedup": 1.0391232831879746,
+    "differing_fields": 0
+  },
+  "batch_comparison": "Compare the complete plan and each case and seed. Exclude only numerical source identity and the measured fit and render times. The 240-trial run uses an older historical reference.",
+  "historical_source_sha256": "38727de98918d836ef638aea227095986229d8e2f0879bd51590c491bfa7c98c",
+  "render_update": {
+    "candidate_commit": "e4d4ee85d47edeffd4c51e8081c9df37f18b2e41",
+    "candidate_source_sha256": "5436a1ee1fd06c3ebc444651f7b8c567d6bb6792ab753ba8c6b3aa79188e292d",
+    "reference_commit": "dde264a966a5ec6f08663b85cd603978a99ac2bc",
+    "reference_source_sha256": "93fe59fa7606eafe7c96b1de31a4a3cee8a428a340ce8e12fb60d03fd8270645",
+    "same_calibrate_dataset_source_sha256": "c2c55082b348b0c8bf43a3d3057c9ec00661dd48acb6759db1c0ae9abf898163",
+    "render_runner_sha256": "44f1f147fbab9e0f8332b9e286914cf2ab5ee610091ee53a5f52106979dcd489",
+    "changed_files": [
+      "omnicalib/assets.py",
+      "omnicalib/render.py",
+      "scripts/benchmark_render.py",
+      "tests/test_render.py"
+    ],
+    "execution": "Same Python, asset inputs, logical CPU, numerical library thread limits and native binaries as the model measurements. The rendering comparison itself uses Embree, independent of ICP.",
+    "image_method": "One fresh worker per sequence per revision. Warm runs fill a 128 MiB pixel cache, collect garbage and then time all eight hits, including preparing a new sequence. Uncached runs collect garbage before drawing all eight frames. Pixel checksums, mesh loading and file I/O are excluded. Link names, label IDs, depth and normals match the stored main checksums.",
+    "warm_images": {
+      "pairs_per_arm": 4,
+      "cache_mib": 128,
+      "arms": {
+        "left": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [0.09342181542888284, 0.09095776453614235, 0.0921834718901664, 0.08940620510838926],
+              "median_seconds": 0.09157061821315438,
+              "peak_rss_bytes": [256282624, 261713920, 257392640, 264945664]
+            },
+            "optimized": {
+              "sequence_seconds": [0.007615517824888229, 0.0075552137568593025, 0.008470505941659212, 0.00795055739581585],
+              "median_seconds": 0.007783037610352039,
+              "peak_rss_bytes": [266457088, 262291456, 261984256, 258215936]
+            }
+          },
+          "speedup": 11.765408674289123,
+          "faster_pairs": 4,
+          "identical_image_bytes": true,
+          "hits_per_sequence": 8,
+          "retained_pixel_bytes": 5529600,
+          "image_sha256": "d25591b47bf4f27498fe5bf45f6a21c32b202de5b09b52d5df4c21c40f229a3d"
+        },
+        "right": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [0.09085555491037667, 0.0947187040001154, 0.09200196689926088, 0.09019628027454019],
+              "median_seconds": 0.09142876090481877,
+              "peak_rss_bytes": [260317184, 261545984, 261238784, 262664192]
+            },
+            "optimized": {
+              "sequence_seconds": [0.007639614632353187, 0.007590499939396977, 0.007586733903735876, 0.007736067287623882],
+              "median_seconds": 0.007615057285875082,
+              "peak_rss_bytes": [257327104, 259801088, 261918720, 257466368]
+            }
+          },
+          "speedup": 12.006312949793163,
+          "faster_pairs": 4,
+          "identical_image_bytes": true,
+          "hits_per_sequence": 8,
+          "retained_pixel_bytes": 5529600,
+          "image_sha256": "35c856045763e7aec7efa954657568dc695389b6a8a9f22294adced1ddf7ec56"
+        },
+        "dual": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [0.13981428486295044, 0.13928740890696645, 0.13993790349923074, 0.13916813000105321],
+              "median_seconds": 0.13955084688495845,
+              "peak_rss_bytes": [360034304, 341135360, 329580544, 352931840]
+            },
+            "optimized": {
+              "sequence_seconds": [0.011626709718257189, 0.011642930563539267, 0.011988208163529634, 0.011878898600116372],
+              "median_seconds": 0.01176091458182782,
+              "peak_rss_bytes": [337248256, 334151680, 354770944, 343764992]
+            }
+          },
+          "speedup": 11.865645814704164,
+          "faster_pairs": 4,
+          "identical_image_bytes": true,
+          "hits_per_sequence": 8,
+          "retained_pixel_bytes": 5529600,
+          "image_sha256": "b74e52fbc5af5c14d2a04c3ed0865eb47faba9a15508d2764327e5373ec7c361"
+        }
+      }
+    },
+    "initial_uncached_images": {
+      "pairs_per_arm": 1,
+      "cache_mib": 0,
+      "arms": {
+        "left": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [1.4556649585720152],
+              "median_seconds": 1.4556649585720152,
+              "peak_rss_bytes": [230567936]
+            },
+            "optimized": {
+              "sequence_seconds": [1.4672967963851988],
+              "median_seconds": 1.4672967963851988,
+              "peak_rss_bytes": [228339712]
+            }
+          },
+          "speedup": 0.9920726073676167,
+          "faster_pairs": 0,
+          "identical_image_bytes": true
+        },
+        "right": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [1.4539239732548594],
+              "median_seconds": 1.4539239732548594,
+              "peak_rss_bytes": [229384192]
+            },
+            "optimized": {
+              "sequence_seconds": [1.4725383024197072],
+              "median_seconds": 1.4725383024197072,
+              "peak_rss_bytes": [235098112]
+            }
+          },
+          "speedup": 0.9873590186861284,
+          "faster_pairs": 0,
+          "identical_image_bytes": true
+        },
+        "dual": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [2.335810129996389],
+              "median_seconds": 2.335810129996389,
+              "peak_rss_bytes": [317325312]
+            },
+            "optimized": {
+              "sequence_seconds": [2.3454668351914734],
+              "median_seconds": 2.3454668351914734,
+              "peak_rss_bytes": [319737856]
+            }
+          },
+          "speedup": 0.9958828216838564,
+          "faster_pairs": 0,
+          "identical_image_bytes": true
+        }
+      }
+    },
+    "followup_uncached_images": {
+      "pairs_per_arm": 6,
+      "cache_mib": 0,
+      "arms": {
+        "left": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [1.4434540069196373, 1.4366917568258941, 1.4199085759464651, 1.4252451481297612, 1.4477466049138457, 1.4562431396916509],
+              "median_seconds": 1.4400728818727657,
+              "peak_rss_bytes": [227663872, 234455040, 232550400, 232644608, 234233856, 227004416]
+            },
+            "optimized": {
+              "sequence_seconds": [1.4168089509475976, 1.4382209996692836, 1.438721984392032, 1.4493745842482895, 1.4435894177295268, 1.4470706328283995],
+              "median_seconds": 1.4411557010607794,
+              "peak_rss_bytes": [232742912, 227807232, 230154240, 229679104, 234618880, 233549824]
+            }
+          },
+          "speedup": 0.9992486452454675,
+          "faster_pairs": 3,
+          "identical_image_bytes": true
+        },
+        "right": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [1.4456351487897336, 1.441292714793235, 1.5077326144091785, 1.4899645939003676, 1.4473591702990234, 1.4467121989000589],
+              "median_seconds": 1.4470356845995411,
+              "peak_rss_bytes": [230449152, 239677440, 239935488, 229109760, 228990976, 239853568]
+            },
+            "optimized": {
+              "sequence_seconds": [1.4451705780811608, 1.427388709038496, 1.428612544434145, 1.442846291931346, 1.45301355374977, 1.4409037299919873],
+              "median_seconds": 1.4418750109616667,
+              "peak_rss_bytes": [234168320, 236171264, 234049536, 234946560, 234254336, 243093504]
+            }
+          },
+          "speedup": 1.0035791407706223,
+          "faster_pairs": 5,
+          "identical_image_bytes": true
+        },
+        "dual": {
+          "measurements": {
+            "baseline": {
+              "sequence_seconds": [2.363372652325779, 2.324593404075131, 2.320512130856514, 2.2944570491090417, 2.3331275656819344, 2.3014739640057087],
+              "median_seconds": 2.3225527674658224,
+              "peak_rss_bytes": [316784640, 319422464, 326516736, 323608576, 321380352, 326217728]
+            },
+            "optimized": {
+              "sequence_seconds": [2.3676311287563294, 2.492720937822014, 2.3361389886122197, 2.315127917099744, 2.295328890904784, 2.297244922025129],
+              "median_seconds": 2.325633452855982,
+              "peak_rss_bytes": [316506112, 317825024, 317132800, 317349888, 319053824, 334430208]
+            }
+          },
+          "speedup": 0.9986753349344987,
+          "faster_pairs": 2,
+          "identical_image_bytes": true
+        }
+      }
+    },
+    "paired_cli": {
+      "method": "Six alternating fresh-process pairs on the previous and updated render paths. Identical plan, native binaries, --reuse-model and 128 MiB pixel caches. Wall time includes startup, rendering, fitting and all ten checkpoint writes. Process CPU and RSS from GNU time. Internal render measurements sum the first two trial times for misses, then the last eight for hits. All 120 records matched the corresponding rows in the 56-trial batches.",
+      "plan": "configs/benchmark_throughput.json",
+      "case_ids": [
+        "dual_visible",
+        "dual_encoder_noise",
+        "dual_scale_outliers",
+        "dual_quadratic_axial",
+        "dual_dropout_quantized"
+      ],
+      "seeds": [22002, 22003],
+      "pairs": 6,
+      "model_cache_per_process": {
+        "hits": 9,
+        "misses": 1
+      },
+      "image_cache_per_process": {
+        "hits": 64,
+        "misses": 16,
+        "retained_pixel_bytes": 11059200
+      },
+      "measurements": {
+        "previous": {
+          "wall_seconds": [26.742793934, 27.648522915, 26.947237007, 24.270713588, 24.596859816, 22.091504567],
+          "cpu_seconds": [26.73, 27.63, 26.93, 24.26, 24.58, 22.08],
+          "peak_rss_bytes": [383668224, 379346944, 379793408, 366972928, 392065024, 369659904],
+          "hit_sequence_seconds": [1.3516485155560076, 1.30636638100259, 1.335868271999061, 1.1966330646537244, 1.2023422056809068, 1.1544819960836321],
+          "miss_sequence_seconds": [5.323532849550247, 5.7494433033280075, 5.302325766300783, 5.200232998933643, 5.188688536640257, 5.001989407930523],
+          "median_wall_seconds": 25.669826875,
+          "median_cpu_seconds": 25.655,
+          "median_peak_rss_bytes": 379570176.0,
+          "median_hit_sequence_seconds": 1.2543542933417484,
+          "median_miss_sequence_seconds": 5.251279382617213
+        },
+        "optimized": {
+          "wall_seconds": [25.744844387, 24.455484358, 24.360794905, 22.979422774, 20.740443447, 19.751202578],
+          "cpu_seconds": [25.72, 24.44, 24.34, 22.96, 20.73, 19.74],
+          "peak_rss_bytes": [376856576, 389865472, 381534208, 386093056, 388182016, 393052160],
+          "hit_sequence_seconds": [0.10485031781718135, 0.10206370102241635, 0.10423196526244283, 0.10190133284777403, 0.0962764450814575, 0.09606581460684538],
+          "miss_sequence_seconds": [5.632257255259901, 5.243639633757994, 5.329761497443542, 4.912866241764277, 5.02549990080297, 4.7533701760694385],
+          "median_wall_seconds": 23.6701088395,
+          "median_cpu_seconds": 23.65,
+          "median_peak_rss_bytes": 387137536.0,
+          "median_hit_sequence_seconds": 0.10198251693509519,
+          "median_miss_sequence_seconds": 5.134569767280482
+        }
+      },
+      "faster_pairs": 6,
+      "speedup": 1.0844828407448186,
+      "differing_fields": 0
+    },
+    "reproduction": {
+      "locked_tests_passed": 228,
+      "matched_json_reports": 9,
+      "byte_identical_npz_archives": 4,
+      "byte_identical_png": true,
+      "excluded": [
+        "elapsed_s",
+        "render_seconds",
+        "marvin_left_replayed.json dataset directory (both paths validated)"
+      ]
+    },
+    "compatibility": {
+      "focused_suites": [
+        "mesh_sampling",
+        "dataset",
+        "benchmark",
+        "benchmark_replay",
+        "compare_benchmarks",
+        "render"
+      ],
+      "checks": {
+        "compat_rtree13": {
+          "environment": {
+            "python": "3.10.0",
+            "numpy": "1.26.4",
+            "scipy": "1.15.3",
+            "trimesh": "4.12.2",
+            "rtree": "1.3.0",
+            "embreex": "4.4.0.post1"
+          },
+          "backend": "native",
+          "passed": 71,
+          "skipped": 0
+        },
+        "compat_numpy2": {
+          "environment": {
+            "python": "3.10.0",
+            "numpy": "2.2.6",
+            "scipy": "1.15.3",
+            "trimesh": "4.12.2",
+            "rtree": "1.4.1",
+            "embreex": "4.4.0.post1"
+          },
+          "backend": "native",
+          "passed": 71,
+          "skipped": 0
+        },
+        "py312": {
+          "environment": {
+            "python": "3.12.14",
+            "numpy": "2.5.5",
+            "scipy": "1.18.1",
+            "trimesh": "4.12.2",
+            "rtree": "1.4.1",
+            "embreex": "4.4.0.post1"
+          },
+          "backend": "native",
+          "passed": 71,
+          "skipped": 0
+        },
+        "older_trimesh": {
+          "environment": {
+            "python": "3.10.0",
+            "numpy": "1.26.4",
+            "scipy": "1.15.3",
+            "trimesh": "4.4.0",
+            "rtree": "1.4.1",
+            "embreex": "4.4.0.post1"
+          },
+          "backend": "native",
+          "passed": 71,
+          "skipped": 0
+        },
+        "rtree_only": {
+          "environment": {
+            "python": "3.10.0",
+            "numpy": "1.26.4",
+            "scipy": "1.15.3",
+            "trimesh": "4.12.2",
+            "rtree": "1.4.1",
+            "embreex": "4.4.0.post1"
+          },
+          "backend": "rtree",
+          "passed": 70,
+          "skipped": 1
+        }
+      },
+      "core_only": {
+        "environment": {
+          "python": "3.10.0",
+          "numpy": "1.26.4",
+          "scipy": "1.15.3",
+          "trimesh": null,
+          "rtree": null,
+          "embreex": null
+        },
+        "suites": [
+          "mesh_sampling",
+          "dataset",
+          "benchmark",
+          "benchmark_replay",
+          "compare_benchmarks",
+          "render"
+        ],
+        "native_disabled": true,
+        "passed": 49,
+        "skipped": 14
+      },
+      "alternate_replay": {
+        "environment": {
+          "python": "3.12.14",
+          "numpy": "2.5.5",
+          "scipy": "1.18.1",
+          "trimesh": "4.12.2",
+          "rtree": "1.4.1",
+          "embreex": "4.4.0.post1"
+        },
+        "native_backend": {
+          "name": "native",
+          "binary_sha256": "0c40b0c187f74113354d1c91f36e520f9e5fa278d7d68d33f25988747bdb98ac"
+        },
+        "reference_commit": "9a6741e2b45ade6a98b96bc2eb28423a9846d8b1",
+        "comparison": "Baseline versus reuse within the same Python 3.12 environment.",
+        "arms": {
+          "left": {
+            "pairs": 2,
+            "differing_fields": 0,
+            "model_cache": {
+              "hits": 1,
+              "misses": 1
+            }
+          },
+          "right": {
+            "pairs": 2,
+            "differing_fields": 0,
+            "model_cache": {
+              "hits": 1,
+              "misses": 1
+            }
+          },
+          "dual": {
+            "pairs": 2,
+            "differing_fields": 0,
+            "model_cache": {
+              "hits": 1,
+              "misses": 1
+            }
+          }
+        }
+      }
+    },
+    "resume": {
+      "existing": 55,
+      "new_fits": 1,
+      "next_resume_hits": 56,
+      "different_backend_blocked_before_writing": true,
+      "model_reuse_modes": [
+        false,
+        true
+      ],
+      "differences": 0
+    },
+    "regression": {
+      "56": {
+        "plan": "configs/benchmark_throughput.json",
+        "seeds": [22001, 22002, 22003, 22004],
+        "reference_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+        "backend": "native",
+        "runs": 56,
+        "accepted": 52,
+        "rejected": 4,
+        "reasons": {
+          "rank_deficient": 4
+        },
+        "widest_accepted_error": {
+          "case": "dual_quadratic_axial",
+          "seed": 22003,
+          "max_joint_error_deg": 0.13038985299635103
+        },
+        "verified_assets": 20,
+        "model_cache": {
+          "hits": 47,
+          "misses": 9
+        },
+        "render_cache": {
+          "limit_mib": 128,
+          "retained_pixel_bytes": 99532800,
+          "hits": 224,
+          "misses": 144
+        },
+        "differences_from_reference": 0,
+        "differences_from_previous_native": 0,
+        "exceptions": 0,
+        "accepted_over_0.1_degrees": 1,
+        "asset_digest_sha256": "f42352b7cd6ce6ed8af19d3e2071c47412e8dc37c81eeeef90178fb714418960",
+        "plan_sha256": "f0ef7ac322d09a1bcaf9573e2a72d111251fe24285fff246c4daa44433aa2903",
+        "config_sha256": {
+          "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+          "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+          "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+          "configs/marvin_standalone_left.json": "f56f352026dec190e7773612c3287aa8aed39e14d1767dd56170266b6e19e8fe",
+          "configs/marvin_standalone_right.json": "d15371a74cdbd71364538c270c7c678c7132dde337d4af1747a5ada97f507de0"
+        },
+        "differences_from_model_cache_revision": 0
+      },
+      "fallback56": {
+        "plan": "configs/benchmark_throughput.json",
+        "seeds": [22001, 22002, 22003, 22004],
+        "reference_commit": "3c159456b2aec0d8df4ccceab75dbb0187ed8d3b",
+        "backend": "rtree",
+        "runs": 56,
+        "accepted": 52,
+        "rejected": 4,
+        "reasons": {
+          "rank_deficient": 4
+        },
+        "widest_accepted_error": {
+          "case": "dual_quadratic_axial",
+          "seed": 22003,
+          "max_joint_error_deg": 0.13038985299635103
+        },
+        "verified_assets": 20,
+        "model_cache": {
+          "hits": 47,
+          "misses": 9
+        },
+        "render_cache": {
+          "limit_mib": 128,
+          "retained_pixel_bytes": 99532800,
+          "hits": 224,
+          "misses": 144
+        },
+        "differences_from_reference": 0,
+        "differences_from_previous_native": 0,
+        "exceptions": 0,
+        "accepted_over_0.1_degrees": 1,
+        "asset_digest_sha256": "f42352b7cd6ce6ed8af19d3e2071c47412e8dc37c81eeeef90178fb714418960",
+        "plan_sha256": "f0ef7ac322d09a1bcaf9573e2a72d111251fe24285fff246c4daa44433aa2903",
+        "config_sha256": {
+          "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+          "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+          "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+          "configs/marvin_standalone_left.json": "f56f352026dec190e7773612c3287aa8aed39e14d1767dd56170266b6e19e8fe",
+          "configs/marvin_standalone_right.json": "d15371a74cdbd71364538c270c7c678c7132dde337d4af1747a5ada97f507de0"
+        },
+        "differences_from_current_native": 0,
+        "differences_from_model_cache_revision": 0
+      },
+      "64": {
+        "plan": "configs/benchmark_budget_v032.json",
+        "seeds": [18001, 18002, 18003, 18004, 18005, 18006, 18007, 18008],
+        "reference_commit": "3933a7d1a2dd339c7964d61320c2f3156b35bba3",
+        "backend": "native",
+        "runs": 64,
+        "accepted": 56,
+        "rejected": 8,
+        "reasons": {
+          "rank_deficient": 8
+        },
+        "widest_accepted_error": {
+          "case": "dual_quadratic_axial",
+          "seed": 18007,
+          "max_joint_error_deg": 0.2010232853525671
+        },
+        "verified_assets": 18,
+        "model_cache": {
+          "hits": 59,
+          "misses": 5
+        },
+        "render_cache": {
+          "limit_mib": 256,
+          "retained_pixel_bytes": 176947200,
+          "hits": 256,
+          "misses": 256
+        },
+        "differences_from_reference": 0,
+        "differences_from_previous_native": 0,
+        "exceptions": 0,
+        "accepted_over_0.1_degrees": 1,
+        "asset_digest_sha256": "4c482b0e1f4a32d08c3c0bf4d18fbd5fcb6d48ca0d1b2d092bad84fba1623ff8",
+        "plan_sha256": "05ac1edae8921933c4080b6e986a911ed26456113fe13023499aa50d391a1844",
+        "config_sha256": {
+          "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+          "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+          "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b"
+        }
+      },
+      "240": {
+        "plan": "configs/benchmark_final.json",
+        "seeds": [12001, 12002, 12003, 12004, 12005, 12006, 12007, 12008, 12009, 12010, 12012, 12014],
+        "reference_commit": "3933a7d1a2dd339c7964d61320c2f3156b35bba3",
+        "backend": "native",
+        "runs": 240,
+        "accepted": 224,
+        "rejected": 16,
+        "reasons": {
+          "icp_not_converged": 3,
+          "residual_noise_inconsistent": 1,
+          "rank_deficient": 12
+        },
+        "widest_accepted_error": {
+          "case": "dual_quadratic_axial",
+          "seed": 12012,
+          "max_joint_error_deg": 0.09114561808104844
+        },
+        "verified_assets": 19,
+        "model_cache": {
+          "hits": 231,
+          "misses": 9
+        },
+        "render_cache": {
+          "limit_mib": 256,
+          "retained_pixel_bytes": 268185600,
+          "hits": 1056,
+          "misses": 864
+        },
+        "differences_from_reference": 0,
+        "differences_from_previous_native": 0,
+        "exceptions": 0,
+        "accepted_over_0.1_degrees": 0,
+        "asset_digest_sha256": "55569a1093cfa509600544f79a9496641885691249c80e7dd1f9e1224fdfac5f",
+        "plan_sha256": "046a931afdfdb00d82c56cf6a4ff33506b068794c0d358e1137daa88a1e89d18",
+        "config_sha256": {
+          "configs/marvin_dual.json": "adbc8328209e6281fca0b1dfea79be6b591f171fe56d3db7a931e6aec14abdda",
+          "configs/marvin_left.json": "18b4ef11ebddc7eddead5bbc9cc943c77619cddb5937995bc7a630cb91fd88a9",
+          "configs/marvin_right.json": "b40b97aec94874c8cbb099dfdf65436066c1bc33f85474cbbb471a2fdecdca4b",
+          "configs/marvin_standalone_left.json": "f56f352026dec190e7773612c3287aa8aed39e14d1767dd56170266b6e19e8fe"
+        },
+        "differences_from_model_cache_revision": 0
+      }
+    },
+    "batch_comparison": "The two 56-trial runs compare both backends with main on identical seeds. The 64- and 240-trial comparisons use a v0.3.2 snapshot. Every run is also compared with the earlier native results. Only source identity and fit and render times are excluded."
+  }
+}
