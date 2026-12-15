@@ -14,6 +14,7 @@ from omnicalib.reporting import environment_versions, file_sha256, write_json
 if __package__:
     from .benchmark_proximity import (
         _isolated_python,
+        add_baseline_arguments,
         baseline_module,
         execution_policy,
         source_fingerprint,
@@ -22,6 +23,7 @@ if __package__:
 else:
     from benchmark_proximity import (
         _isolated_python,
+        add_baseline_arguments,
         baseline_module,
         execution_policy,
         source_fingerprint,
@@ -84,7 +86,7 @@ print(json.dumps({'garbage_collection': policy, 'initial': initial, 'records': r
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-ref", required=True, help="Trusted local Git revision")
+    add_baseline_arguments(parser)
     parser.add_argument("--datasets", type=Path, default=Path("outputs"))
     parser.add_argument("--asset-root", type=Path, required=True)
     parser.add_argument("--mode", choices=("left", "right", "dual"), default="left")
@@ -108,11 +110,11 @@ def main():
     inputs = {"config_sha256": hashlib.sha256(config_bytes).hexdigest(),
               "dataset_sha256": file_sha256(dataset)}
     fingerprint = source_fingerprint(root / "omnicalib")
-    policy = execution_policy()
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     measurements = {}
-    with baseline_module(revision) as (baseline, baseline_hash):
+    with baseline_module(revision, args.baseline_extension) as (baseline, baseline_hash):
+        policy = execution_policy(baseline)
         baseline_root = Path(baseline.__file__).resolve().parent.parent
         manifest = {
             "baseline_commit": revision, "baseline_source_sha256": baseline_hash,

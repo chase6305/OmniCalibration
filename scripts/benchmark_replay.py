@@ -16,10 +16,20 @@ from omnicalib import assets
 from omnicalib.reporting import environment_versions, file_sha256, write_json
 
 if __package__:
-    from .benchmark_proximity import baseline_module, execution_policy, source_fingerprint
+    from .benchmark_proximity import (
+        add_baseline_arguments,
+        baseline_module,
+        execution_policy,
+        source_fingerprint,
+    )
     from .compare_benchmarks import differences
 else:
-    from benchmark_proximity import baseline_module, execution_policy, source_fingerprint
+    from benchmark_proximity import (
+        add_baseline_arguments,
+        baseline_module,
+        execution_policy,
+        source_fingerprint,
+    )
     from compare_benchmarks import differences
 
 
@@ -33,7 +43,7 @@ def _replay_artifacts(output, manifest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-ref", required=True, help="Trusted local Git revision")
+    add_baseline_arguments(parser)
     parser.add_argument("--datasets", type=Path, default=Path("outputs"))
     parser.add_argument("--asset-root", type=Path, required=True)
     parser.add_argument("--mode", choices=("left", "right", "dual"), required=True)
@@ -57,13 +67,13 @@ def main():
     fingerprint = source_fingerprint(root / "omnicalib")
     options = {"trim_start_iteration": 2, "uncertainty_step_fraction": 0.05, "step_relaxation": 0.5}
     timings = {"baseline": [], "optimized": []}
-    policy = execution_policy()
     gc_policy = {
         "automatic_enabled": gc.isenabled(),
         "thresholds": list(gc.get_threshold()),
         "before_each_timed_call": "full collection, excluded from elapsed time",
     }
-    with baseline_module(revision) as (baseline, baseline_hash):
+    with baseline_module(revision, args.baseline_extension) as (baseline, baseline_hash):
+        policy = execution_policy(baseline)
         old_assets = importlib.import_module(f"{baseline.__package__}.assets")
         artifact_root = _replay_artifacts(args.output, {
             "baseline_commit": revision, "baseline_source_sha256": baseline_hash,

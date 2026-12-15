@@ -3,10 +3,12 @@
 
 import argparse
 import importlib
+import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -19,13 +21,29 @@ from statistics import median
 import numpy as np
 
 from omnicalib.proximity import TriangleIndex, triangle_backend
-from omnicalib.reporting import environment_versions, source_fingerprint, write_json
+from omnicalib.reporting import environment_versions, file_sha256, source_fingerprint, write_json
 
 
-def execution_policy():
+def add_baseline_arguments(parser):
+    parser.add_argument("--baseline-ref", required=True, help="Trusted local Git revision")
+    parser.add_argument(
+        "--baseline-extension", type=Path,
+        help="Trusted _bvh extension built from that revision. A Git archive alone uses R-tree.",
+    )
+
+
+def _baseline_backend(baseline):
+    # Older revisions only have the R-tree implementation.
+    if not hasattr(baseline, "triangle_backend"):
+        return {"name": "rtree"}
+    return baseline.triangle_backend()
+
+
+def execution_policy(baseline):
     from rtree import core
 
     return {
+        "baseline_triangle_backend": _baseline_backend(baseline),
         "candidate_triangle_backend": triangle_backend(),
         "thread_variables": {
             name: os.environ.get(name) for name in (
@@ -40,7 +58,7 @@ def execution_policy():
 
 
 @contextmanager
-def baseline_module(revision):
+def baseline_module(revision, extension=None):
     """Load the selected revision's package, including its relative imports."""
     archive = subprocess.check_output(["git", "archive", revision, "omnicalib"])
     name = "_omnicalib_proximity_baseline"
@@ -49,12 +67,23 @@ def baseline_module(revision):
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             bundle.extractall(directory)
         package = Path(directory) / "omnicalib"
+        if extension is not None:
+            if extension.name not in {
+                "_bvh" + suffix for suffix in importlib.machinery.EXTENSION_SUFFIXES
+            } or not (package / "_bvh.cpp").is_file():
+                raise ValueError("Expected an importable _bvh extension and baseline _bvh.cpp")
+            binary_hash = file_sha256(extension)
+            shutil.copyfile(extension, package / extension.name)
         spec = importlib.util.spec_from_file_location(name, package / "__init__.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         try:
             spec.loader.exec_module(module)
             proximity = importlib.import_module(f"{name}.proximity")
+            if extension is not None and _baseline_backend(proximity) != {
+                "name": "native", "binary_sha256": binary_hash,
+            }:
+                raise RuntimeError("Baseline did not load the requested matching native extension")
             yield proximity, source_fingerprint(package)
         finally:
             for key in list(sys.modules):
@@ -146,7 +175,7 @@ print(json.dumps({'points': len(points), 'faces': len(mesh.faces),
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-ref", required=True, help="Trusted local Git revision")
+    add_baseline_arguments(parser)
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--output", type=Path, help="Save a standalone JSON report")
     parser.add_argument(
@@ -164,7 +193,8 @@ def main():
     package = Path(sys.modules[TriangleIndex.__module__].__file__).parent
     candidate_fingerprint = source_fingerprint(package)
     memory = None
-    with baseline_module(revision) as (baseline, fingerprint):
+    with baseline_module(revision, args.baseline_extension) as (baseline, fingerprint):
+        policy = execution_policy(baseline)
         results = benchmark(baseline.TriangleIndex, args.repeats)
         if args.memory_points:
             memory = {
@@ -180,7 +210,7 @@ def main():
         "baseline_source_sha256": fingerprint,
         "candidate_source_sha256": candidate_fingerprint,
         "environment": environment_versions(),
-        "execution_policy": execution_policy(),
+        "execution_policy": policy,
         "seed": 20261109, "repeats": args.repeats, "results": results,
     }
     if memory is not None:

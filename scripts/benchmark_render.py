@@ -116,6 +116,7 @@ def main():
     measurements = {"baseline": [], "optimized": []}
     reference = None
     with baseline_module(revision) as (baseline, baseline_hash):
+        policy = execution_policy(baseline)
         implementations = [("baseline", Path(baseline.__file__).parents[1]), ("optimized", root)]
         for repeat in range(args.repeats):
             for key, source in implementations if repeat % 2 == 0 else reversed(implementations):
@@ -147,7 +148,7 @@ def main():
             "baseline_source_sha256": baseline_hash,
             "candidate_source_sha256": candidate_hash,
             "environment": environment_versions(),
-            "execution_policy": execution_policy(),
+            "execution_policy": policy,
             "dataset_sha256": dataset_hash,
             "config_sha256": hashlib.sha256(original).hexdigest(),
             "repeats": args.repeats,
