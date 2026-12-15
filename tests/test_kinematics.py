@@ -44,6 +44,50 @@ def test_partial_fk_keeps_mimic_sources_and_per_frame_positions_on_unused_branch
         subset.fk([0.1], {"motor": 0.0})
 
 
+def test_selected_screws_accumulate_mimic_chain_in_requested_column_order():
+    x, y, z = np.eye(3)
+    robot = Robot(
+        "base",
+        [
+            Joint("motor", "base", "shoulder", pose(), z),
+            Joint("reach", "shoulder", "elbow", pose(), x, "prismatic"),
+            Joint("height", "elbow", "mount", pose(), z, "prismatic"),
+            Joint("gear", "mount", "wrist", pose(), z, mimic="motor", multiplier=-2, offset=0.2),
+            Joint("tip", "wrist", "tool", pose(translation=y), z, mimic="gear", multiplier=0.5),
+            Joint(
+                "park",
+                "base",
+                "anchor",
+                pose(),
+                y,
+                "prismatic",
+                mimic="tip",
+                multiplier=0,
+                offset=0.4,
+            ),
+        ],
+    )
+    selected = robot.select(["reach", "motor"])
+    assert selected.calibration_independent_links() == {"base", "anchor"}
+    q = np.array([0.25, 0.3])
+    fixed = {"height": -0.1}
+    full, dense = robot.fk_with_jacobian([q[1], q[0], fixed["height"]])
+    poses, screws = selected.fk_with_jacobian(q, fixed)
+    for link in full:
+        np.testing.assert_array_equal(poses[link], full[link])
+        np.testing.assert_array_equal(screws[link], dense[link][:, [1, 0]])
+        assert screws[link].flags.f_contiguous
+    np.testing.assert_array_equal(poses["anchor"][:3, 3], 0.4 * y)
+    np.testing.assert_allclose(
+        screws["tool"][3:], np.column_stack((np.zeros(3), -2 * z)), rtol=0, atol=1e-14
+    )
+    point = np.array([[0.4, 0.2, 0.1]])
+    world = transform_points(poses["tool"], point)[0]
+    analytic = screws["tool"][:3] + np.cross(screws["tool"][3:].T, world).T
+    numeric = jacobian(lambda v: transform_points(selected.fk(v, fixed)["tool"], point)[0], q)
+    np.testing.assert_allclose(analytic, numeric, atol=1e-8)
+
+
 def test_urdf_origin_axis_and_mimic(tmp_path):
     path = tmp_path / "test.urdf"
     path.write_text("""<robot name="test">

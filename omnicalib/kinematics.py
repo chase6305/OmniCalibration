@@ -67,25 +67,26 @@ class Robot:
             known.update(j.child for j in ready)
             ready_names = {j.name for j in ready}
             pending = [j for j in pending if j.name not in ready_names]
-        self._coefficients, self._constant = {}, {}
+        # A URDF joint follows at most one independent coordinate, even
+        # through a chain of mimic joints. Resolve its affine map once.
+        self._drivers = {}
+        indices = {name: i for i, name in enumerate(self.active_names)}
 
         def resolve(name, visited=()):
-            if name in self._coefficients:
-                return self._coefficients[name], self._constant[name]
+            if name in self._drivers:
+                return self._drivers[name]
             if name in visited or name not in self._by_name:
                 raise ValueError("Invalid or cyclic mimic dependency")
             j = self._by_name[name]
-            coeff = np.zeros(len(self.active_names))
-            constant = 0.0
-            if j.kind != "fixed":
-                if j.mimic is None:
-                    coeff[self.active_names.index(name)] = 1.0
-                else:
-                    source, offset = resolve(j.mimic, visited + (name,))
-                    coeff = j.multiplier * source
-                    constant = j.multiplier * offset + j.offset
-            self._coefficients[name], self._constant[name] = coeff, constant
-            return coeff, constant
+            if j.kind == "fixed":
+                driver = (None, 0.0, 0.0)
+            elif j.mimic is None:
+                driver = (indices[name], 1.0, 0.0)
+            else:
+                source, gain, bias = resolve(j.mimic, visited + (name,))
+                driver = (source, j.multiplier * gain, j.multiplier * bias + j.offset)
+            self._drivers[name] = driver
+            return driver
 
         for j in self.joints:
             resolve(j.name)
@@ -114,39 +115,47 @@ class Robot:
             if joint.child in required:
                 ordered.append(joint)
                 required.add(joint.parent)
-        # Keep the resolved coefficients, including mimic sources on branches
+        # Keep the resolved drivers, including mimic sources on branches
         # whose own poses are unused. The original model remains available.
         view = copy(self)
         view._ordered = ordered[::-1]
         return view
 
-    def _forward(self, q, with_jacobians=False):
+    def _forward(self, q, with_jacobians=False, columns=None):
         transforms = {self.root: np.eye(4)}
-        screws = {self.root: np.zeros((6, len(self.active_names)))} if with_jacobians else None
+        if with_jacobians:
+            # Match the column-major layout of selecting columns from the
+            # full matrix. BLAS rounding can otherwise change the ICP path.
+            width = len(self.active_names) if columns is None else len(columns)
+            order = "C" if columns is None else "F"
+            screws = {self.root: np.zeros((6, width), order=order)}
         for joint in self._ordered:
             before = transforms[joint.parent] @ joint.origin
             if joint.kind == "fixed":
                 transforms[joint.child] = before
                 if with_jacobians:
-                    screws[joint.child] = screws[joint.parent].copy()
+                    screws[joint.child] = screws[joint.parent].copy(order="K")
                 continue
             motion = np.eye(4)
-            coeff = self._coefficients[joint.name]
-            value = coeff @ q + self._constant[joint.name]
+            source, gain, bias = self._drivers[joint.name]
+            value = gain * q[source] + bias if source is not None else bias
             if joint.kind in ("revolute", "continuous"):
                 motion[:3, :3] = so3_exp(joint.axis * value)
             elif joint.kind == "prismatic":
                 motion[:3, 3] = joint.axis * value
             transforms[joint.child] = before @ motion
             if with_jacobians:
-                jac = screws[joint.parent].copy()
+                jac = screws[joint.parent].copy(order="K")
+                screws[joint.child] = jac
+                index = source if columns is None else columns.get(source)
+                if index is None or gain == 0.0:
+                    continue
                 axis = before[:3, :3] @ joint.axis
                 if joint.kind in ("revolute", "continuous"):
                     screw = _rotation_screw(axis, before[:3, 3])
-                    jac += screw[:, None] * coeff
+                    jac[:, index] += screw if gain == 1.0 else gain * screw
                 elif joint.kind == "prismatic":
-                    jac[:3] += axis[:, None] * coeff
-                screws[joint.child] = jac
+                    jac[:3, index] += axis if gain == 1.0 else gain * axis
         return (transforms, screws) if with_jacobians else transforms
 
     def fk(self, q, names=None):
@@ -162,12 +171,11 @@ class Robot:
 
     def calibration_independent_links(self, names=None):
         names = self.active_names if names is None else names
-        columns = [self.active_names.index(name) for name in names]
+        columns = {self.active_names.index(name) for name in names}
         moving = {self.root: False}
         for joint in self._ordered:
-            moving[joint.child] = moving[joint.parent] or bool(
-                np.any(self._coefficients[joint.name][columns])
-            )
+            source, gain, _ = self._drivers[joint.name]
+            moving[joint.child] = moving[joint.parent] or (source in columns and gain != 0)
         return {link for link, depends in moving.items() if not depends}
 
     def select(self, names, fixed_positions=None):
@@ -243,6 +251,7 @@ class SelectedRobot:
         self.active_names = list(names)
         if not names or len(set(names)) != len(names) or not set(names) <= set(robot.active_names):
             raise ValueError("Select unique independent joint names from the URDF")
+        self._columns = {robot.active_names.index(name): i for i, name in enumerate(names)}
         self.fixed_positions = dict.fromkeys(robot.active_names, 0.0)
         if fixed_positions:
             if not set(fixed_positions) <= set(robot.active_names):
@@ -252,12 +261,15 @@ class SelectedRobot:
     def _full_positions(self, q, fixed_positions):
         if len(q) != len(self.active_names):
             raise ValueError("Selected joint vector length mismatch")
-        fixed_positions = {} if fixed_positions is None else fixed_positions
-        if not set(fixed_positions) <= set(self.robot.active_names) - set(self.active_names):
-            raise ValueError(
-                "Per-frame fixed positions must name only uncalibrated independent joints"
-            )
-        return self.fixed_positions | fixed_positions | dict(zip(self.active_names, q, strict=True))
+        state = self.fixed_positions.copy()
+        if fixed_positions:
+            if not set(fixed_positions) <= set(self.robot.active_names) - set(self.active_names):
+                raise ValueError(
+                    "Per-frame fixed positions must name only uncalibrated independent joints"
+                )
+            state.update(fixed_positions)
+        state.update(zip(self.active_names, q, strict=True))
+        return state
 
     def _for_links(self, links):
         return self.robot._for_links(links).select(self.active_names, self.fixed_positions)
@@ -266,11 +278,8 @@ class SelectedRobot:
         return self.robot.fk(self._full_positions(q, fixed_positions))
 
     def fk_with_jacobian(self, q, fixed_positions=None):
-        transforms, jacobians = self.robot.fk_with_jacobian(
-            self._full_positions(q, fixed_positions)
-        )
-        columns = [self.robot.active_names.index(name) for name in self.active_names]
-        return transforms, {link: jac[:, columns] for link, jac in jacobians.items()}
+        full = self.robot._positions(self._full_positions(q, fixed_positions))
+        return self.robot._forward(full, with_jacobians=True, columns=self._columns)
 
     def calibration_independent_links(self):
         return self.robot.calibration_independent_links(self.active_names)
