@@ -32,6 +32,33 @@ def test_triangle_tree_rejects_empty_or_non_3d_input(shape):
         triangle_tree(np.zeros(shape))
 
 
+@pytest.mark.parametrize("scalar", [False, True])
+def test_packed_flat_faces_keep_xyz_order_for_strided_and_scalar_queries(monkeypatch, scalar):
+    pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from rtree import core
+
+    if scalar:
+        monkeypatch.setattr(core.rt, "Index_Intersects_id_v", None, raising=False)
+    # X is flat, Z has many narrow bands and each face spans all of Y.
+    triangles = np.array([[[9, -7, z], [9, 6, z], [9, 1, z + 1]] for z in range(40)])
+    tree = triangle_tree(triangles)
+    assert sorted(tree.intersection([9, -2, 13])) == [12, 13]
+    boxes = np.array([
+        [9, -2, 13, 9, -2, 13],
+        [10, -7, 0, 11, 6, 4],
+        [8, 6, 30, 9, 7, 36],
+        [9, -9, 0, 9, -8, 40],
+    ])
+    expected = [[12, 13], [], list(range(29, 37)), []]
+    for box, hits in zip(boxes, expected, strict=True):
+        assert sorted(tree.intersection(box)) == hits
+    faces, counts, _ = collect_batches(tree, np.asfortranarray(boxes), budget=4)
+    offsets = np.r_[0, np.cumsum(counts)]
+    for i, hits in enumerate(expected):
+        assert sorted(faces[offsets[i] : offsets[i + 1]]) == hits
+
+
 def collect_batches(tree, boxes, budget=64):
     batches = list(intersection_batches(tree, boxes, budget))
     next_row = 0

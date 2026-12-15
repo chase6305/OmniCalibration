@@ -85,10 +85,14 @@ class _Neighborhood:
     def clip(self, triangles, boxes):
         """Recover the exact inclusive intersections inside the cached boxes."""
         rows = np.repeat(np.arange(len(self.counts)), self.counts)
-        a, b, c = triangles[self.faces].transpose(1, 0, 2)
-        lower = np.minimum(a, np.minimum(b, c))
-        upper = np.maximum(a, np.maximum(b, c))
-        keep = ((lower <= boxes[rows, 3:]) & (upper >= boxes[rows, :3])).all(axis=1)
+        # Compare one axis at a time to avoid allocating XYZ bounds for
+        # every point-face pair, or gathering the same query boxes twice.
+        vertices = triangles.take(self.faces, axis=0).transpose(2, 1, 0)
+        bounds = boxes.take(rows, axis=0).reshape(-1, 2, 3).transpose(2, 1, 0)
+        keep = np.ones(len(rows), dtype=bool)
+        for (a, b, c), (lo, hi) in zip(vertices, bounds, strict=True):
+            keep &= np.minimum(a, np.minimum(b, c)) <= hi
+            keep &= np.maximum(a, np.maximum(b, c)) >= lo
         return self.faces[keep], np.bincount(rows[keep], minlength=len(boxes))
 
 
@@ -227,7 +231,7 @@ def _project_batch(triangles, points, first, faces, counts):
 
     rows = np.repeat(np.arange(first, first + len(counts)), counts)
     observed = points[rows]
-    projected = closest_point(triangles[faces], observed)
+    projected = closest_point(triangles.take(faces, axis=0), observed)
     delta = projected - observed
     np.square(delta, out=delta)
     squared = delta[:, 0] + delta[:, 1] + delta[:, 2]

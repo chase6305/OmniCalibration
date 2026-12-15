@@ -28,9 +28,22 @@ SOFTWARE.
 
 import ctypes
 import operator
+from dataclasses import dataclass
 from itertools import islice
 
 import numpy as np
+
+
+@dataclass
+class _PackedTree:
+    """Keep the caller's XYZ convention for both scalar and bulk queries."""
+
+    index: object
+    columns: np.ndarray
+
+    def intersection(self, box):
+        coordinates = np.asarray(box)
+        return self.index.intersection(coordinates[self.columns[: len(coordinates)]])
 
 
 def triangle_tree(triangles):
@@ -53,8 +66,19 @@ def triangle_tree(triangles):
     # of unrelated bounds examined, especially on high-resolution meshes.
     properties = index.Property(dimension=3, index_capacity=32, leaf_capacity=32)
     ids = np.arange(len(triangles), dtype=np.int64)
-    bounds = (ids, triangles.min(axis=1), triangles.max(axis=1))
-    return index.Index(bounds, properties=properties)
+    a, b, c = triangles.transpose(1, 0, 2)
+    lower = np.minimum(a, np.minimum(b, c))
+    upper = np.maximum(a, np.maximum(b, c))
+    # The bulk loader tiles dimensions in order. Start with the dimension
+    # where a typical face spans the least of the mesh, so fewer long faces
+    # overlap adjacent tiles. Leave flat dimensions until the end.
+    span = upper.max(axis=0) - lower.min(axis=0)
+    width = (upper - lower).mean(axis=0)
+    relative = np.divide(width, span, out=np.ones(3), where=span > 0)
+    axes = np.argsort(relative, kind="stable")
+    lower, upper = lower[:, axes], upper[:, axes]
+    tree = index.Index((ids, lower, upper), properties=properties)
+    return _PackedTree(tree, np.concatenate((axes, axes + 3)))
 
 
 def _pack_candidates(candidates):
@@ -106,13 +130,18 @@ def intersection_batches(tree, boxes, max_pairs=65536, *, complete_only=False):
     count = len(boxes)
     if count == 0:
         return
+    if isinstance(tree, _PackedTree):
+        boxes = boxes.take(tree.columns, axis=1)
+        tree = tree.index
     native = getattr(core.rt, "Index_Intersects_id_v", None)
     if not getattr(native, "argtypes", None) or not isinstance(tree, Index):
         yield from _scalar_batches(tree, boxes, max_pairs, complete_only)
         return
 
-    lower = np.ascontiguousarray(boxes[:, :3], dtype=np.float64)
-    upper = np.ascontiguousarray(boxes[:, 3:], dtype=np.float64)
+    # The native API accepts a stride in doubles. Use the interleaved boxes
+    # directly instead of allocating two contiguous arrays for each search.
+    boxes = np.require(boxes, requirements=["C", "A"])
+    lower, upper = boxes[:, :3], boxes[:, 3:]
     faces = np.empty(max_pairs, dtype=np.int64)
     counts = np.empty(count, dtype=np.uint64)
     completed = ctypes.c_int64(0)
@@ -125,7 +154,7 @@ def intersection_batches(tree, boxes, max_pairs=65536, *, complete_only=False):
             count - first,
             3,
             len(faces),
-            3,
+            6,
             1,
             lower[first:].ctypes.data,
             upper[first:].ctypes.data,
