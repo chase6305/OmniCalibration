@@ -3,8 +3,9 @@
 This study measured the numerical code at `25480fc` with the replay
 runner at `3a46130`. The [follow-up study](MODEL_REUSE.md) covers
 fresh and repeated fits at `dde264a` and faster image cache lookups at
-`e4d4ee8`. Each study uses its own paired baseline to account for changing
-machine load.
+`e4d4ee8`. The [latest comparison](BATCHED_CALIBRATION.md) includes batched
+kinematics, sparse image caching and partial R-tree updates. Each study uses
+its own paired baseline to account for changing machine load.
 
 On the three synthetic Marvin datasets, robust calibration took **1.30–1.95 s**
 with the native triangle index. The same calls took **16.78–31.22 s** on
@@ -142,10 +143,10 @@ The solver propagates only the requested joint derivatives in their original
 column order and memory layout. Independent links have zero joint derivatives
 but still contribute to the camera fit.
 
-The three camera translation perturbations share the rotation's left
-Jacobian. We evaluate both endpoints of the central difference to preserve
-rounding. Only the three rotation perturbations require a matrix product
-for every point.
+The camera derivative calculation evaluates both endpoints of all six
+central differences together. It subtracts the poses before applying the
+nominal transform. Only the three rotation perturbations require a matrix
+product for every point.
 
 The inner solver batches adjacent groups within a frame. Single-row products
 stay separate to preserve matrix-vector rounding. It stops adding groups at
@@ -163,6 +164,8 @@ the actual distances before accepting a result.
 
 - The [native hierarchy](../omnicalib/_bvh.cpp) splits on face-box centers,
   with a median fallback for clustered data. It visits the nearer child first.
+  The current version checks all six box boundaries together and uses
+  a leaf size of 32, up from 16 in the original measurements below.
   Each closer vertex belongs to a face overlapping the current box, so the
   traversal can tighten the radius as it goes. It projects and reduces hits
   in each leaf without storing point–face pairs. A provisional winner outside
@@ -176,12 +179,14 @@ the actual distances before accepting a result.
   Where supported, it bulk-loads up to 32 entries per node and orders axes
   by the mean face width relative to the mesh span. Queries keep the original
   XYZ coordinates. Older installations use the Trimesh builder.
-- Each solve allows 8 MiB across frames for R-tree candidate arrays. A group
-  of at least 64 rows can retain a batch with 0.5 mm of padding per side.
-  Reuse requires every new box to fit its saved box. Fresh and reused batches
-  are clipped to the same inclusive bounds. An oversized cache fill falls
-  back to streaming. The projection target is 16,384 pairs per batch, with
-  a single denser row kept intact.
+- Each solve allows 8 MiB across frames for R-tree candidate arrays. Groups
+  with at least 24 rows can retain a batch padded by 0.5 mm per side.
+  When a batch changes, ICP uses the original observation numbers to locate
+  possible matches. A row can be reused only if its new box fits inside the
+  saved one. With at least 12 reusable rows and enough space, the tree only
+  needs to handle the remaining rows. Fresh and reused groups are clipped
+  to the same inclusive bounds. Oversized batches use streaming, targeting
+  16,384 pairs at a time and keeping a single denser row intact.
 
 Both paths interpret a face with a repeated first vertex `[A, A, C]` as
 `[A, C, A]` to project onto the remaining segment without a zero denominator.
@@ -202,11 +207,11 @@ clean depth, link IDs and camera normals. It defaults to zero. The original
 cache looked up posed triangles. Since `e4d4ee8`, the renderer fingerprints
 the local geometry and camera once per fixed sequence, then checks actual
 link transforms, intrinsics and backend before assembling the world mesh.
-See [image cache measurements](MODEL_REUSE.md#image-cache-hits).
-Hits return independent copies. Noise,
-selection and fitting run separately for every case. The limit covers retained
-pixel arrays only. Meshes, solver arrays, transient copies and cache bookkeeping
-need additional memory.
+See the [original hit timings](MODEL_REUSE.md#image-cache-hits) and
+[sparse storage measurements](BATCHED_CALIBRATION.md#clean-depth-images).
+Hits return independent copies. Noise, selection and fitting run separately
+for every case. The limit covers retained pixels and their indices. Meshes,
+solver arrays, transient copies and cache bookkeeping need additional memory.
 
 ## Regression coverage
 
@@ -368,8 +373,10 @@ used Matplotlib 3.10.9. Normal runs keep their usual timestamps and IDs.
 
 ## Reproduce the measurements
 
-Use the [locked environment and external assets](../README.md). From a fresh
-checkout run `bash scripts/reproduce.sh` to create the datasets. Choose a
+For the historical measurements, use a separate checkout at `3a46130`
+with the [locked environment and external assets](../README.md). See
+[the latest comparison](BATCHED_CALIBRATION.md#reproduction) for current
+commands. Run `bash scripts/reproduce.sh` to create the datasets. Choose a
 free logical CPU after checking available memory and system load. The scripts
 execute archived Python code from the selected revisions, so use trusted
 local commits. The main and first revisions predate the C++ extension.

@@ -1,5 +1,9 @@
 # Model reuse across calibration calls
 
+The timings here describe `dde264a` and `e4d4ee8`. For the later solver
+changes and the cost of storing sparse images, see
+[Batched calibration](BATCHED_CALIBRATION.md).
+
 For repeated fits of the same robot, pass a [ModelCache](../omnicalib/assets.py)
 to `calibrate_dataset` or `run_asset_demo`. Use one instance per sequential
 worker. The first call loads the meshes. A triangle fit builds its search
@@ -133,7 +137,9 @@ pose once per sequence. For each frame it adds the link transforms to
 the digest. This distinguishes identical joint values with different
 joint origins or fixed positions. Intrinsics and backend are also part
 of the key. A public `render_depth` call starts a new sequence so mesh
-edits between calls are visible. Cached pixels are copied on return.
+edits between calls are visible. Hits return independent images. Later
+versions store [sparse foreground pixels](BATCHED_CALIBRATION.md#clean-depth-images)
+when they meet the size and visibility thresholds.
 
 ### Eight repeated frames
 
@@ -223,9 +229,13 @@ They do not establish hardware accuracy.
 
 ## Reproduce the comparisons
 
-Use the [locked environment](../README.md#quick-start) with the external
-assets and run `bash scripts/reproduce.sh` to create the observations.
-Use a trusted checkout with the listed commits and a free logical CPU.
+For this historical study, use a separate checkout at `c7f9e64` with
+the [locked environment](../README.md#quick-start) and external assets.
+Run `bash scripts/reproduce.sh` there to create the observations. Choose
+a free logical CPU and use only trusted revisions. The source checks
+below require the earlier extension and runner. See the
+[current instructions](BATCHED_CALIBRATION.md#reproduction) to measure
+the updated implementation.
 The two native revisions have the same C++ source and build settings,
 so both sides can use the same binary. The replay commands record the
 hash of the library each side actually loaded.

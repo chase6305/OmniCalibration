@@ -108,8 +108,14 @@ extensions.
 The two optional caches have independent lifetimes and memory costs.
 [`--reuse-model`](MODEL_REUSE.md) retains one model per worker, including
 its search indices. [`--render-cache-mib`](ICP_SEARCH.md#rendering-and-reuse)
-limits the retained pixel arrays. Both start empty on resume. The manifest
-records all model reuse settings and pixel budgets used across shards.
+limits retained pixels and their indices. Both start empty on resume. The
+manifest records all model reuse settings, pixel budgets and execution
+orders used across shards. The default `--order plan` processes one case
+at a time. Use `--order model-seed` to bring related views closer together.
+Changing the order does not affect checkpoint keys. Offline summaries
+reduce each case in manifest seed order, including after a merge.
+See [Batched calibration](BATCHED_CALIBRATION.md) for the paired replay,
+reaching and complete regression commands.
 
 Rendered batches can retain substantial mesh memory. Increase concurrent
 processes gradually while checking available RAM; CPU count alone does not
@@ -140,6 +146,13 @@ records the comparator keeps paths and checks the source and identity again
 when reading them. A numerical change, missing record, changed schema, or exception
 record prevents a passing comparison. Matching these runs is regression evidence
 for the chosen inputs, not a proof for all possible data.
+
+To verify a single complete batch against a published result, use
+[`audit_results.py --expect-digest`](BATCHED_CALIBRATION.md#verify-a-single-batch).
+Pass `--digest` when publishing a new reference. The digest includes the
+plan, seeds, environment and all successful and rejected trials. It uses
+relative asset paths while the audit still checks the original file hashes.
+Use the two-directory comparison above to locate individual differences.
 
 For exact triangle query performance, see the [linear candidate selection
 benchmark](PROXIMITY_OPTIMIZATION.md), including baseline revision, exact output
