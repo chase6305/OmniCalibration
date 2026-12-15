@@ -373,7 +373,7 @@
       "passed": 210
     },
     "locked_final": {
-      "passed": 216
+      "passed": 219
     },
     "core_only": {
       "passed": 125,
@@ -500,6 +500,23 @@
         "core only",
         "CPython 3.12.14 with NumPy 2.5.5"
       ]
+    },
+    "locked_at_merge_runner": {
+      "passed": 216
+    },
+    "reports": {
+      "runner_commit": "272563529df4038e0c14fb220234e7b0be1fea77",
+      "additional_environments": [
+        "CPython 3.12.14 with NumPy 2.5.5",
+        "CPython 3.10.0 with NumPy 2.2.6"
+      ],
+      "matplotlib": "3.10.9",
+      "focused_passed_per_environment": 7,
+      "outputs_identical_per_environment": 16,
+      "core_without_matplotlib": {
+        "passed": 5,
+        "skipped": 2
+      }
     }
   },
   "batch_statistics": {
@@ -1144,5 +1161,87 @@
         "differences": 0
       }
     ]
+  },
+  "report_generation": {
+    "before_commit": "ed346aae249da9e23ef64f39bbae70e344fa1576",
+    "after_commit": "272563529df4038e0c14fb220234e7b0be1fea77",
+    "scope": "Four alternating pairs of fresh single-CPU processes per command. The validation and benchmark scripts each read 400 archived v0.3.0 runs. The supplement uses 298 runs across five studies. Time covers main after imports including writes. Peak RSS covers the whole process.",
+    "output_check": "Compared all 16 artifacts byte for byte within each environment. For the comparison only, fixed report timestamps, SOURCE_DATE_EPOCH=1797292800, svg.hashsalt=calibration-report-comparison and PYTHONHASHSEED=0. No changes to production metadata settings.",
+    "matplotlib": "3.10.9",
+    "pairs_per_script": 4,
+    "reports": {
+      "write_validation_report": {
+        "measurements": {
+          "old": {
+            "seconds": [0.15078945201821625, 0.15496441000141203, 0.1483347350731492, 0.1589271300472319],
+            "peak_rss_bytes": [61865984, 61341696, 61603840, 61603840],
+            "median_seconds": 0.15287693100981414,
+            "median_peak_rss_bytes": 61603840.0
+          },
+          "new": {
+            "seconds": [0.10247201006859541, 0.09712904505431652, 0.09496806003153324, 0.0975647559389472],
+            "peak_rss_bytes": [14155776, 14155776, 14155776, 14155776],
+            "median_seconds": 0.09734690049663186,
+            "median_peak_rss_bytes": 14155776.0
+          }
+        },
+        "script_sha256": {
+          "old": "8050e32408212b395daf7a62efdcde456f55483d1508f69c411b8a047f2ba73f",
+          "new": "5cad591557a60619243f03f8431de939ddfeda9e55a21f4437bc2c97da34396e"
+        },
+        "identical_files": 1,
+        "manifest_sha256": "7e3c13d5e0153f65fc298e69c5eee4e3ab2b6fa705af7c8efef1506fa1bfce89"
+      },
+      "plot_benchmark": {
+        "measurements": {
+          "old": {
+            "seconds": [0.8917364969383925, 0.8654369651339948, 0.8364156200550497, 0.8837900180369616],
+            "peak_rss_bytes": [147836928, 148094976, 148103168, 147841024],
+            "median_seconds": 0.8746134915854782,
+            "median_peak_rss_bytes": 147968000.0
+          },
+          "new": {
+            "seconds": [0.7652241829782724, 0.836338825058192, 0.750082507962361, 0.7330924631096423],
+            "peak_rss_bytes": [99090432, 99090432, 99086336, 99082240],
+            "median_seconds": 0.7576533454703167,
+            "median_peak_rss_bytes": 99088384.0
+          }
+        },
+        "script_sha256": {
+          "old": "c081d744f0578873ed39b6d941040568917716af066a4079fa13a638bd045eb9",
+          "new": "5cb9b0d932a7251c432a6d14d38996b362221a5cf3dfda397664dc1f0bada54c"
+        },
+        "identical_files": 4,
+        "manifest_sha256": "4881228ac4c360e63b324c8424504fce1322d1504f949cbd65d04b5265518f29"
+      },
+      "write_supplement_report": {
+        "measurements": {
+          "old": {
+            "seconds": [0.7987849998753518, 0.774680248927325, 0.7967768639791757, 0.766327247954905],
+            "peak_rss_bytes": [122429440, 122433536, 122441728, 122429440],
+            "median_seconds": 0.7857285564532503,
+            "median_peak_rss_bytes": 122431488.0
+          },
+          "new": {
+            "seconds": [0.7021901949774474, 0.762593796942383, 0.7018857698421925, 0.7223081209231168],
+            "peak_rss_bytes": [86519808, 86515712, 86519808, 86515712],
+            "median_seconds": 0.7122491579502821,
+            "median_peak_rss_bytes": 86517760.0
+          }
+        },
+        "script_sha256": {
+          "old": "56bb11caacfd0c1307e2bc737d6572762df6ecfb40256b5887260b63c883bde4",
+          "new": "badd8d828d25119d091ddbfd129bcb0d155b5585c0fbad6992ef46acb05ddd70"
+        },
+        "identical_files": 11,
+        "manifest_sha256": "d70260fcd34e96357f8eb818bbd5e262478b4fd0c3475087206be1b64d49ecf4"
+      }
+    },
+    "extra_differential_checks": {
+      "validation_cases": 13,
+      "validation_records": 1434,
+      "plot_cases": 3,
+      "plot_files": 8
+    }
   }
 }

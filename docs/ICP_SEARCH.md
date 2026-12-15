@@ -262,7 +262,7 @@ depth preview PNG matched byte for byte. The [cold-search test](../tests/test_tr
 also compares a complete joint, camera and scale fit against fresh searches
 at the original gate without requiring robot assets.
 
-The locked environment passed **216 tests**. Trimesh 4.4.0 passed 101
+The locked environment passed **219 tests**. Trimesh 4.4.0 passed 101
 focused tests. Each of three additional environments passed 165 focused
 tests, covering Rtree 1.3.0, NumPy 2.2.6, and Python 3.12.14 with NumPy
 2.5.5. Under Python 3.12, we also replayed each saved dataset once on main
@@ -334,6 +334,28 @@ fell from 2.631 to 0.323 s and median peak RSS from 114.92 to 68.55 MiB.
 These figures exclude fitting and checkpoint writes. The command-line
 summary and merge results also matched across four batches totaling 732
 records, including a duplicate of every record in the merge inputs.
+
+## Report generation
+
+The validation report counts every trial and retains only the examples
+it will display. The plots keep their input values, and the supplementary
+report reuses its CSV rows. The full histories remain in the run files.
+
+| Output | Trials | Peak process RSS | Time after imports |
+|---|---:|---:|---:|
+| [Validation Markdown](../scripts/write_validation_report.py) | 400 | 58.75 → 13.50 MiB | 0.153 → 0.097 s |
+| [Recovery and acceptance plots](../scripts/plot_benchmark.py) | 400 | 141.11 → 94.50 MiB | 0.875 → 0.758 s |
+| [Supplementary report and figures](../scripts/write_supplement_report.py) | 298 | 116.76 → 82.51 MiB | 0.786 → 0.712 s |
+
+Each row compares `ed346aa` with `2725635` over four alternating pairs of
+fresh processes on one CPU. Medians include writing the outputs. The first
+two commands use the same v0.3.0 archive. The third covers five studies.
+
+We fixed timestamps and SVG identifiers in the comparison harness and
+checked all 16 Markdown, CSV, JSON, PNG and SVG files byte for byte.
+All matched in the locked environment and in two additional environments
+with NumPy 2.2.6 and 2.5.5, comparing within each environment. The plots
+used Matplotlib 3.10.9. Normal runs keep their usual timestamps and IDs.
 
 ## Reproduce the measurements
 
