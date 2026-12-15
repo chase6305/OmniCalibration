@@ -147,6 +147,11 @@ class _MatchGroup:
     rows: np.ndarray | None = None
 
 
+def _sum_xyz(values):
+    """Sum the last three coordinates in their original order."""
+    return values[..., 0] + values[..., 1] + values[..., 2]
+
+
 def _cross_rows(a, b):
     """Cross products for equal length (n, 3) arrays."""
     x, y, z = a.T
@@ -277,7 +282,7 @@ class _UpperObjective:
                 observed = transform_points(camera, corrected_observed)
                 rows = slice(start, start + len(observed))
                 start = rows.stop
-                errors[rows] = np.sum(normals * (observed - model), axis=1)
+                errors[rows] = _sum_xyz(normals * (observed - model))
                 s = screws[group.link]
                 jacobian[rows, : self.n] = -normals @ s[:3] + _cross_rows(normals, observed) @ s[3:]
                 if self.estimate_camera:
@@ -286,10 +291,10 @@ class _UpperObjective:
                     displacement = corrected_observed @ rotation_derivatives
                     displacement += translation_derivatives
                     displacement *= normals
-                    jacobian[rows, self.layout.camera_slice] = displacement.sum(axis=-1).T
+                    jacobian[rows, self.layout.camera_slice] = _sum_xyz(displacement).T
                 if self.layout.scale:
-                    jacobian[rows, self.layout.scale_index] = np.sum(
-                        normals * (observed - camera[:3, 3]), axis=1
+                    jacobian[rows, self.layout.scale_index] = _sum_xyz(
+                        normals * (observed - camera[:3, 3])
                     )
         errors /= self.sigma
         jacobian /= self.sigma
@@ -313,7 +318,7 @@ class _UpperObjective:
 
 def _box_distances(bounds, local):
     delta = np.maximum(np.maximum(bounds[0] - local, local - bounds[1]), 0.0)
-    return np.linalg.norm(delta, axis=1)
+    return np.sqrt(_sum_xyz(delta * delta))
 
 
 def _match_triangles(
@@ -341,6 +346,7 @@ def _match_triangles(
 
     best_surface = np.full(count, -1, dtype=int)
     best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
+    directions = np.zeros_like(best_points) if surface_distance_normals else None
 
     if anchor_links is not None:
         # During camera initialization only anchors contribute residuals.
@@ -375,14 +381,9 @@ def _match_triangles(
                 continue
             best_surface[rows], best_distance[rows] = i, distances[better]
             best_points[rows] = closest[better]
-            normals = index.normals[triangle[better]]
-            if surface_distance_normals:
-                delta = local[rows] - best_points[rows]
-                lengths = np.linalg.norm(delta, axis=1)
-                valid = lengths > 1e-10
-                sign = np.where(np.sum(normals * delta, axis=1) < 0, -1.0, 1.0)
-                normals[valid] = delta[valid] / lengths[valid, None] * sign[valid, None]
-            best_normals[rows] = normals
+            best_normals[rows] = index.normals[triangle[better]]
+            if directions is not None:
+                directions[rows] = local[rows] - best_points[rows]
 
     search(limits, cache)
     # A numerically optimistic bound must never drop an observation. Unmatched
@@ -390,6 +391,12 @@ def _match_triangles(
     retry = best_distance > limits
     if retry.any():
         search(np.where(retry, distance, -1.0))
+    # Normalize the final winner once, after any competition and retries.
+    # Its link-local Euclidean distance was already computed by the query.
+    if directions is not None:
+        valid = (best_surface >= 0) & (best_distance > 1e-10)
+        sign = np.where(_sum_xyz(best_normals * directions) < 0, -1.0, 1.0)
+        best_normals[valid] = directions[valid] / best_distance[valid, None] * sign[valid, None]
     return best_distance, best_surface, best_points, best_normals
 
 
