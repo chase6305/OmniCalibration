@@ -4,7 +4,7 @@ import weakref
 import numpy as np
 import pytest
 
-from omnicalib.proximity import TriangleIndex
+from omnicalib.proximity import CandidateCache, TriangleIndex
 
 
 def test_query_index_owns_triangle_tree_independently_of_mesh_lifetime():
@@ -66,6 +66,84 @@ def test_vertex_cutoff_preserves_the_original_query_boxes(monkeypatch, limit):
     index.query(points, limit)
     radii = np.minimum(index.vertex_tree.query(points)[0], limit)[:, None] + 1e-10
     np.testing.assert_array_equal(captured[0], np.column_stack((points - radii, points + radii)))
+
+
+def test_cached_intersections_recheck_hits_misses_and_face_ties(monkeypatch):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from omnicalib import proximity
+
+    mesh = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+        faces=[[0, 1, 2], [2, 1, 0]],
+        process=False,
+    )
+    index = TriangleIndex(mesh)
+    cache = CandidateCache(32 * 1024)
+    points = np.tile([[0.2, 0.2, 0], [0.2, 0.2, 0.0002], [5, 5, 5]], (32, 1))
+    moved = points.copy()
+    moved[::3, 2], moved[1::3, 2] = 0.0002, 0
+    outside = moved + [0, 0, 0.01]
+    inputs = [points, moved, outside, outside[:-1]]
+    expected = [index.query(p, 0.0) for p in inputs]
+    np.testing.assert_array_equal(expected[0][2][:3], [0, -1, -1])
+    np.testing.assert_array_equal(expected[1][2][:3], [-1, 0, -1])
+    calls = []
+    original = proximity.intersection_batches
+
+    def record(tree, boxes, budget):
+        calls.append(len(boxes))
+        yield from original(tree, boxes, budget)
+
+    monkeypatch.setattr(proximity, "intersection_batches", record)
+    actual = [index.query(p, 0.0, cache=cache) for p in inputs]
+    # Motion within the padded boxes skips the tree. Moving outside or
+    # changing row count rebuilds the neighborhood, even for all misses.
+    assert calls == [96, 96, 95]
+    for before, after in zip(expected, actual, strict=True):
+        for want, got in zip(before, after, strict=True):
+            np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("pair_budget", [1, 11, 65536])
+def test_cached_query_matches_streaming_under_pair_and_memory_limits(monkeypatch, pair_budget):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from omnicalib import proximity
+
+    index = TriangleIndex(trimesh.creation.icosphere(subdivisions=1, radius=0.3))
+    rng = np.random.default_rng(452)
+    points = rng.normal(0, 0.2, (80, 3))
+    limits = np.linspace(0.0, 0.4, len(points))
+    queries = [(points, limits), (points + 1e-5, limits * 0.8), (points[::-1], None)]
+    expected = [index.query(p, r) for p, r in queries]
+    monkeypatch.setattr(proximity, "_PROJECTION_BATCH_PAIRS", pair_budget)
+    for byte_budget in (0, 1 << 20):
+        cache = CandidateCache(byte_budget)
+        for (p, r), before in zip(queries, expected, strict=True):
+            for want, got in zip(before, index.query(p, r, cache=cache), strict=True):
+                np.testing.assert_array_equal(got, want)
+        if pair_budget < len(points) or not byte_budget:
+            assert not cache._entries
+
+
+def test_candidate_cache_charges_all_meshes_and_releases_replaced_batches():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    indices = [TriangleIndex(trimesh.creation.box()) for _ in range(2)]
+    points = np.tile([[0.5, 0.5, 0.5]], (64, 1))
+    # Size the cache from an actual batch so this works on both integer widths.
+    cache = CandidateCache(1 << 20)
+    indices[0].query(points, 0, cache=cache)
+    size = cache._entries[indices[0]].nbytes
+    cache = CandidateCache(size)
+    for index in indices:
+        index.query(points, 0, cache=cache)
+    assert set(cache._entries) == {indices[0]}
+    assert cache._remaining == 0
+    for location in [-points, points]:
+        indices[0].query(location, 0, cache=cache)
+        assert cache._entries[indices[0]].nbytes + cache._remaining == size
 
 
 def test_distance_ties_choose_lowest_face_with_empty_groups():

@@ -15,9 +15,11 @@ from scipy.spatial import cKDTree
 from .geometry import inverse, se3_exp, se3_log, transform_points, validate_transform
 from .observability import Diagnostics, analyze, jacobian
 from .parameters import UpperParameters
+from .proximity import CandidateCache, TriangleIndex
 from .residuals import residual_profile
 
 DEFAULT_ROTATION_SIGMA = np.deg2rad(0.1)
+_CANDIDATE_CACHE_BYTES = 8 * 1024**2
 
 
 def _sqrt_robust_weights(residual, loss, scale):
@@ -296,11 +298,16 @@ def _box_distances(bounds, local):
 
 
 def _match_triangles(
-    surfaces, transforms, observed, distance, surface_distance_normals, previous, anchor_links
+    surfaces,
+    transforms,
+    observed,
+    distance,
+    surface_distance_normals,
+    previous,
+    anchor_links,
+    cache,
 ):
     """Use the last projected points only to bound a fresh nearest-surface search."""
-    from .proximity import TriangleIndex
-
     count = len(observed)
     best_distance = np.full(count, distance, dtype=float)
     limits = best_distance.copy()
@@ -326,7 +333,7 @@ def _match_triangles(
                 eligible |= _box_distances(surface.mesh.bounds, local) < distance
         best_distance[~eligible] = 0.0
 
-    def search(radii):
+    def search(radii, candidate_cache=None):
         for i, surface in enumerate(surfaces):
             if surface._triangle_index is None:
                 surface._triangle_index = TriangleIndex(surface.mesh)
@@ -337,7 +344,9 @@ def _match_triangles(
             if not len(candidate):
                 continue
             closest, distances, triangle = index.query(
-                local[candidate], np.minimum(best_distance[candidate], radii[candidate])
+                local[candidate],
+                np.minimum(best_distance[candidate], radii[candidate]),
+                cache=candidate_cache,
             )
             # A bounded query may return a farther triangle. Only actual
             # improvements inside the search radius can certify a match.
@@ -356,7 +365,7 @@ def _match_triangles(
                 normals[valid] = delta[valid] / lengths[valid, None] * sign[valid, None]
             best_normals[rows] = normals
 
-    search(limits)
+    search(limits, cache)
     # A numerically optimistic bound must never drop an observation. Unmatched
     # rows searched at the original gate already have a definitive result.
     retry = best_distance > limits
@@ -380,6 +389,7 @@ def _match_frame(
     *,
     previous=(),
     anchor_links=None,
+    cache=None,
 ):
     """Match in link-local coordinates so full meshes stay static and indexed."""
     transforms = _frame_fk(robot, frame, offsets)
@@ -410,6 +420,7 @@ def _match_frame(
             surface_distance_normals,
             previous,
             anchor_links,
+            cache,
         )
     retained = best_surface >= 0
     if trim_fraction and retained.any():
@@ -820,6 +831,10 @@ def calibrate_upper(
     # Keep only the latest groups for each frame in this solve. Camera
     # retries and local continuations start with their own search state.
     previous = [() for _ in frames]
+    caches = [
+        CandidateCache(_CANDIDATE_CACHE_BYTES // len(frames)) if matching == "triangle" else None
+        for _ in frames
+    ]
 
     def match_frames(parameters, distance, active_trim, anchor_links=None):
         camera = chest_nominal @ se3_exp(correction(parameters))
@@ -839,6 +854,7 @@ def calibrate_upper(
                 layout.depth_scale(parameters),
                 previous=previous[i],
                 anchor_links=anchor_links,
+                cache=caches[i] if anchor_links is None and previous[i] else None,
             )
             if matching == "triangle":
                 previous[i] = groups
@@ -964,6 +980,7 @@ def calibrate_upper(
             break
     # Diagnostics describe the last, refreshed, fixed correspondence set.
     matches = correspondences(x, iteration, schedule_level)
+    caches.clear()
     objective = _UpperObjective(
         robot,
         matches,

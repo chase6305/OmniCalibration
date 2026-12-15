@@ -43,9 +43,9 @@ def test_previous_points_shrink_search_but_do_not_fix_the_winning_link(monkeypat
     index = surfaces[1]._triangle_index
     query = index.query
 
-    def record(points, max_distance):
+    def record(points, max_distance, **kwargs):
         limits.extend(max_distance)
-        return query(points, max_distance)
+        return query(points, max_distance, **kwargs)
 
     monkeypatch.setattr(index, "query", record)
     _assert_same_matches(match(0.0, first), first)

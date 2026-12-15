@@ -5,12 +5,83 @@ Any nearer point must lie in that box, so the candidate reduction is exact.
 Unlike rebuilding per-query vertex trees, this keeps both indexes per mesh.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy.spatial import cKDTree
 
 from ._rtree import intersection_batches, triangle_tree
 
 _PROJECTION_BATCH_PAIRS = 65536
+_MIN_CACHE_ROWS = 64
+_CACHE_PADDING_M = 0.0005
+
+
+@dataclass
+class _Neighborhood:
+    boxes: np.ndarray
+    faces: np.ndarray
+    counts: np.ndarray
+
+    @property
+    def nbytes(self):
+        return self.boxes.nbytes + self.faces.nbytes + self.counts.nbytes
+
+    def covers(self, boxes):
+        return (
+            self.boxes.shape == boxes.shape
+            and (self.boxes[:, :3] <= boxes[:, :3]).all()
+            and (self.boxes[:, 3:] >= boxes[:, 3:]).all()
+        )
+
+    def clip(self, triangles, boxes):
+        """Recover the exact inclusive intersections inside the cached boxes."""
+        rows = np.repeat(np.arange(len(self.counts)), self.counts)
+        a, b, c = triangles[self.faces].transpose(1, 0, 2)
+        lower = np.minimum(a, np.minimum(b, c))
+        upper = np.maximum(a, np.maximum(b, c))
+        keep = ((lower <= boxes[rows, 3:]) & (upper >= boxes[rows, :3])).all(axis=1)
+        return self.faces[keep], np.bincount(rows[keep], minlength=len(boxes))
+
+
+class CandidateCache:
+    """Bounded, per-frame reuse of R-tree candidates across ICP iterations.
+
+    Each static mesh can retain one complete batch. Padding affects cache
+    hits only. Both fresh and reused batches are clipped to the current
+    query boxes before projection, including groups with no intersections.
+    """
+
+    def __init__(self, max_bytes):
+        self._remaining = max_bytes
+        self._entries = {}
+
+    def lookup(self, index, boxes, max_pairs):
+        if len(boxes) < _MIN_CACHE_ROWS:
+            return None
+        previous = self._entries.get(index)
+        if previous is not None:
+            if len(previous.faces) <= max_pairs and previous.covers(boxes):
+                return previous
+            self._remaining += previous.nbytes
+            del self._entries[index]
+
+        # Only attempt to retain a complete batch. If the padded search
+        # overflows, stream the original, smaller boxes as usual.
+        if boxes.nbytes + len(boxes) * np.dtype(int).itemsize > self._remaining:
+            return None
+        padded = boxes.copy()
+        padded[:, :3] -= _CACHE_PADDING_M
+        padded[:, 3:] += _CACHE_PADDING_M
+        _, faces, counts = next(intersection_batches(index.triangle_tree, padded, max_pairs))
+        if len(counts) != len(boxes) or len(faces) > max_pairs:
+            return None
+        entry = _Neighborhood(padded, faces, counts)
+        if entry.nbytes > self._remaining:
+            return None
+        self._entries[index] = entry
+        self._remaining -= entry.nbytes
+        return entry
 
 
 class TriangleIndex:
@@ -18,10 +89,15 @@ class TriangleIndex:
         self.triangles = np.asarray(mesh.triangles)
         self.normals = np.asarray(mesh.face_normals)
         self.bounds = np.asarray(mesh.bounds)
-        self.vertex_tree = cKDTree(np.asarray(mesh.vertices)[mesh.referenced_vertices])
+        self.vertex_tree = cKDTree(
+            np.asarray(mesh.vertices)[mesh.referenced_vertices],
+            leafsize=32,
+            balanced_tree=False,
+            compact_nodes=False,
+        )
         self.triangle_tree = triangle_tree(self.triangles)
 
-    def query(self, points, max_distance=None):
+    def query(self, points, max_distance=None, *, cache=None):
         from trimesh.triangles import closest_point
 
         points = np.asarray(points, dtype=float)
@@ -45,15 +121,20 @@ class TriangleIndex:
             np.minimum(radii, limits, out=radii)
         radii += 1e-10
         boxes = np.column_stack((points - radii[:, None], points + radii[:, None]))
-        for first, faces, counts in intersection_batches(
-            self.triangle_tree, boxes, _PROJECTION_BATCH_PAIRS
-        ):
+        cached = cache.lookup(self, boxes, _PROJECTION_BATCH_PAIRS) if cache is not None else None
+        if cached is None:
+            batches = intersection_batches(self.triangle_tree, boxes, _PROJECTION_BATCH_PAIRS)
+        else:
+            batches = [(0, *cached.clip(self.triangles, boxes))]
+        for first, faces, counts in batches:
             if len(faces) == 0:
                 continue
             rows = np.repeat(np.arange(first, first + len(counts)), counts)
             observed = points[rows]
             projected = closest_point(self.triangles[faces], observed)
-            squared = np.sum((projected - observed) ** 2, axis=1)
+            delta = projected - observed
+            np.square(delta, out=delta)
+            squared = delta[:, 0] + delta[:, 1] + delta[:, 2]
             # Reduce each group in linear time; exact ties choose the lowest
             # face ID independently of candidate order and batch boundaries.
             batch_counts = counts[counts > 0]
