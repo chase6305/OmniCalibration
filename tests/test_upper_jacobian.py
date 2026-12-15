@@ -8,15 +8,23 @@ from omnicalib.upper import _MatchGroup, _UpperObjective
 
 @pytest.mark.parametrize("estimate_camera", [True, False])
 @pytest.mark.parametrize("estimate_scale", [True, False])
-def test_articulated_point_plane_jacobian_at_nonzero_residual(estimate_camera, estimate_scale):
+@pytest.mark.parametrize("group_sizes", [(12,), (1, 3, 12)])
+def test_articulated_point_plane_jacobian_at_nonzero_residual(
+    estimate_camera, estimate_scale, group_sizes
+):
     robot, surfaces, frames, nominal, _, _ = upper_problem()
     rng = np.random.default_rng(10)
     groups = []
-    # Keep fixed, arbitrary associations, testing derivatives off the solution.
-    for surface in surfaces:
+    # Exercise both singleton and multi-point groups off the solution. The
+    # six camera derivatives must broadcast over the points in each group.
+    for i, surface in enumerate(surfaces):
+        count = group_sizes[i % len(group_sizes)]
         groups.append(
             _MatchGroup(
-                surface.link, surface.points[:12], surface.normals[:12], rng.normal(size=(12, 3))
+                surface.link,
+                surface.points[:count],
+                surface.normals[:count],
+                rng.normal(size=(count, 3)),
             )
         )
     objective = _UpperObjective(

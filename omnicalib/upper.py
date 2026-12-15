@@ -238,8 +238,8 @@ class _UpperObjective:
         correction = self.layout.camera_correction(x)
         depth_scale = self.layout.depth_scale(x)
         camera = self.nominal @ se3_exp(correction)
-        camera_derivatives = []
         if self.estimate_camera:
+            camera_derivatives = np.empty((6, 3, 4))
             for i in range(6):
                 step = np.cbrt(np.finfo(float).eps) * max(1.0, abs(correction[i]))
                 delta = np.zeros(6)
@@ -249,7 +249,9 @@ class _UpperObjective:
                     @ (se3_exp(correction + delta) - se3_exp(correction - delta))
                     / (2 * step)
                 )
-                camera_derivatives.append(derivative[:3])
+                camera_derivatives[i] = derivative[:3]
+            rotation_derivatives = camera_derivatives[:, :, :3].transpose(0, 2, 1)
+            translation_derivatives = camera_derivatives[:, None, :, 3]
         errors, jacobians = [], []
         for frame, groups in self.matches:
             transforms, screws = _frame_fk(self.robot, frame, x[: self.n], with_jacobian=True)
@@ -263,12 +265,12 @@ class _UpperObjective:
                 s = screws[group.link]
                 joint_jac = -normals @ s[:3] + np.cross(normals, observed) @ s[3:]
                 if self.estimate_camera:
-                    camera_jac = np.column_stack(
-                        [
-                            np.sum(normals * (corrected_observed @ d[:, :3].T + d[:, 3]), axis=1)
-                            for d in camera_derivatives
-                        ]
-                    )
+                    # Batch the six camera perturbations for this group, then
+                    # project each point displacement onto its plane normal.
+                    displacement = corrected_observed @ rotation_derivatives
+                    displacement += translation_derivatives
+                    displacement *= normals
+                    camera_jac = displacement.sum(axis=-1).T
                     joint_jac = np.column_stack((joint_jac, camera_jac))
                 if self.layout.scale:
                     scale_jac = np.sum(normals * (observed - camera[:3, 3]), axis=1)
