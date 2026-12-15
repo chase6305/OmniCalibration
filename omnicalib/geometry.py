@@ -62,6 +62,31 @@ def se3_exp(xi):
     return pose(so3_exp(xi[3:]), _left_jacobian(xi[3:]) @ xi[:3])
 
 
+def se3_pose_derivatives(nominal, xi):
+    """Central differences of the first three rows of nominal @ se3_exp(xi).
+
+    The three translation perturbations share the rotation and its left
+    Jacobian. Keep both translated endpoints so their subtraction rounds
+    exactly as it does when differencing two full poses.
+    """
+    xi = np.asarray(xi, dtype=float)
+    derivatives = np.empty((6, 3, 4))
+    left = _left_jacobian(xi[3:])
+    relative_step = np.cbrt(np.finfo(float).eps)
+    for i in range(6):
+        step = relative_step * max(1.0, abs(xi[i]))
+        delta = np.zeros(6)
+        delta[i] = step
+        plus, minus = xi + delta, xi - delta
+        if i < 3:
+            change = np.zeros((4, 4))
+            change[:3, 3] = left @ plus[:3] - left @ minus[:3]
+        else:
+            change = se3_exp(plus) - se3_exp(minus)
+        derivatives[i] = (nominal @ change / (2 * step))[:3]
+    return derivatives
+
+
 def se3_log(transform):
     phi = so3_log(transform[:3, :3])
     return np.r_[np.linalg.solve(_left_jacobian(phi), transform[:3, 3]), phi]

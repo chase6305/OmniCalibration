@@ -12,7 +12,14 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 
-from .geometry import inverse, se3_exp, se3_log, transform_points, validate_transform
+from .geometry import (
+    inverse,
+    se3_exp,
+    se3_log,
+    se3_pose_derivatives,
+    transform_points,
+    validate_transform,
+)
 from .observability import Diagnostics, analyze, jacobian
 from .parameters import UpperParameters
 from .proximity import CandidateCache, TriangleIndex, box_distances
@@ -215,6 +222,11 @@ class _UpperObjective:
         self._whiteners = None
         self._frame_counts = [sum(len(g.observed) for g in groups) for _, groups in matches]
         self._blocks = [(frame, list(_camera_batches(groups))) for frame, groups in matches]
+        self._independent = (
+            robot.calibration_independent_links()
+            if hasattr(robot, "calibration_independent_links")
+            else set()
+        )
         self.encoder_sigma_rad = encoder_sigma_rad
         self.point_noise_model = point_noise_model
         self.axial_floor_fraction = axial_floor_fraction
@@ -283,18 +295,8 @@ class _UpperObjective:
         depth_scale = self.layout.depth_scale(x)
         camera = self.nominal @ se3_exp(correction)
         if self.estimate_camera:
-            camera_derivatives = np.empty((6, 3, 4))
-            for i in range(6):
-                step = np.cbrt(np.finfo(float).eps) * max(1.0, abs(correction[i]))
-                delta = np.zeros(6)
-                delta[i] = step
-                derivative = (
-                    self.nominal
-                    @ (se3_exp(correction + delta) - se3_exp(correction - delta))
-                    / (2 * step)
-                )
-                camera_derivatives[i] = derivative[:3]
-            rotation_derivatives = camera_derivatives[:, :, :3].transpose(0, 2, 1)
+            camera_derivatives = se3_pose_derivatives(self.nominal, correction)
+            rotation_derivatives = camera_derivatives[3:, :, :3].transpose(0, 2, 1)
             translation_derivatives = camera_derivatives[:, None, :, 3]
         total = sum(self._frame_counts)
         errors = np.empty(total)
@@ -311,18 +313,29 @@ class _UpperObjective:
                 normals = np.empty_like(observed)
                 for group, local in groups:
                     t = transforms[group.link]
-                    model[local] = transform_points(t, group.local_points)
-                    normals[local] = group.local_normals @ t[:3, :3].T
+                    rotation = t[:3, :3].T
+                    np.matmul(group.local_points, rotation, out=model[local])
+                    model[local] += t[:3, 3]
+                    np.matmul(group.local_normals, rotation, out=normals[local])
 
                 errors[rows] = _sum_xyz(normals * (observed - model))
-                cross = _cross_rows(normals, observed)
+                cross = None
                 block = jacobian[rows, : self.n]
                 for group, local in groups:
+                    if group.link in self._independent:
+                        block[local].fill(0.0)
+                        continue
+                    if cross is None:
+                        cross = _cross_rows(normals, observed)
                     s = screws[group.link]
                     block[local] = -normals[local] @ s[:3] + cross[local] @ s[3:]
                 if self.estimate_camera:
-                    displacement = corrected_observed @ rotation_derivatives
-                    displacement += translation_derivatives
+                    # Translation perturbations shift every point equally.
+                    # Only the three rotations need point-matrix products.
+                    displacement = np.empty((6, len(points), 3))
+                    displacement[:3] = translation_derivatives[:3]
+                    np.matmul(corrected_observed, rotation_derivatives, out=displacement[3:])
+                    displacement[3:] += translation_derivatives[3:]
                     displacement *= normals
                     jacobian[rows, self.layout.camera_slice] = _sum_xyz(displacement).T
                 if self.layout.scale:

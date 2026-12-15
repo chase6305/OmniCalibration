@@ -1,7 +1,15 @@
 import numpy as np
 import pytest
 
-from omnicalib.geometry import inverse, mean_se3, pose, se3_exp, se3_log, so3_exp
+from omnicalib.geometry import (
+    inverse,
+    mean_se3,
+    pose,
+    se3_exp,
+    se3_log,
+    se3_pose_derivatives,
+    so3_exp,
+)
 from omnicalib.head import project_link_trajectory, relative_motions, sampson_residual
 from omnicalib.observability import analyze
 
@@ -12,6 +20,22 @@ def test_se3_round_trip(angle):
     transform = se3_exp(xi)
     np.testing.assert_allclose(se3_exp(se3_log(transform)), transform, atol=1e-9)
     np.testing.assert_allclose(inverse(transform) @ transform, np.eye(4), atol=1e-12)
+
+
+def test_pose_derivatives_match_six_full_pose_differences_exactly():
+    rng = np.random.default_rng(3207)
+    for angle in [0.0, 1e-8, 0.999e-5, 1.001e-5, 0.32, np.pi - 1e-6]:
+        nominal = se3_exp(rng.normal(size=6))
+        axis = rng.normal(size=3)
+        xi = np.r_[0.0, -1.5, 0.23, axis / np.linalg.norm(axis) * angle]
+        actual = se3_pose_derivatives(nominal, xi)
+        for i in range(6):
+            step = np.cbrt(np.finfo(float).eps) * max(1.0, abs(xi[i]))
+            delta = np.zeros(6)
+            delta[i] = step
+            expected = nominal @ (se3_exp(xi + delta) - se3_exp(xi - delta)) / (2 * step)
+            np.testing.assert_array_equal(actual[i], expected[:3])
+        np.testing.assert_array_equal(actual[:3, :, :3], np.zeros((3, 3, 3)))
 
 
 def test_mean_respects_common_transform():
