@@ -40,13 +40,18 @@ def _unique_keys(pairs):
     return result
 
 
-def _read_json(path):
+def loads_strict(text):
+    """Decode one JSON document, rejecting duplicate keys and non-finite numbers."""
     return json.loads(
-        path.read_text(),
+        text,
         parse_constant=_reject_constant,
         parse_float=_finite_float,
         object_pairs_hook=_unique_keys,
     )
+
+
+def _read_json(path):
+    return loads_strict(path.read_text())
 
 
 def _record(path, source):

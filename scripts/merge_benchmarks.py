@@ -4,6 +4,7 @@
 import argparse
 import json
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -11,8 +12,37 @@ from omnicalib.reporting import write_json
 
 if __package__:
     from .benchmark import BatchSummary
+    from .compare_benchmarks import loads_strict
 else:
     from benchmark import BatchSummary
+    from compare_benchmarks import loads_strict
+
+
+def _read_checkpoint(path):
+    # Keep the exact bytes that were validated, even if a producer replaces
+    # the original checkpoint while the merge is in progress.
+    content = path.read_bytes()
+    text = content.decode("utf-8")
+    try:
+        return loads_strict(text), content
+    except ValueError:
+        # Preserve legacy normalization of duplicate keys and non-finite
+        # values. Never publish nonstandard JSON verbatim.
+        return json.loads(text), None
+
+
+def _publish_checkpoint(path, row, content):
+    if content is None:
+        write_json(path, row)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temporary:
+            temporary.write(content)
+        Path(temporary.name).replace(path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
 
 
 def main():
@@ -56,7 +86,7 @@ def main():
     duplicates = 0
     for directory in args.directories:
         for path in sorted((directory / "runs").glob("*.json")):
-            row = json.loads(path.read_text())
+            row, content = _read_checkpoint(path)
             if (
                 row.get("source_sha256") != fingerprint
                 or row["case"] not in cases
@@ -71,7 +101,8 @@ def main():
                 continue
             settings[key] = row["settings"]
             summary.add(row)
-            write_json(args.output / "runs" / f"{key[0]}__seed_{key[1]}.json", row)
+            target = args.output / "runs" / f"{key[0]}__seed_{key[1]}.json"
+            _publish_checkpoint(target, row, content)
     snapshot = args.output / "source_snapshots" / fingerprint
     if not snapshot.exists():
         shutil.copytree(args.directories[0] / "source_snapshots" / fingerprint, snapshot)

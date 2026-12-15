@@ -301,6 +301,56 @@ def test_summary_releases_raw_records_before_the_next_case():
     assert summary.groups()["a"]["max_joint_error_deg"]["max"] == 0.25
 
 
+def test_merge_reuses_verified_bytes_and_normalizes_legacy_json(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    target = tmp_path / "merged"
+    (source / "source_snapshots" / "hash").mkdir(parents=True)
+    runs = source / "runs"
+    runs.mkdir()
+    manifest = {"source_sha256": "hash", "plan": {"cases": [{"id": "arm"}]}, "seeds": [7, 8]}
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    row = {"case": "arm", "seed": 7, "source_sha256": "hash", "settings": {}, "error": "失败"}
+    first = runs / "one.json"
+    original = json.dumps(row, ensure_ascii=False).encode() + b"\r\n"
+    first.write_bytes(original)
+    legacy = json.dumps({**row, "seed": 8}).removesuffix("}")
+    (runs / "two.json").write_text(
+        legacy + ', "extra": [NaN, -Infinity, 1e999], "key": 1, "key": 2}'
+    )
+    add = benchmark.BatchSummary.add
+
+    def replace_after_validation(summary, record):
+        add(summary, record)
+        if record["seed"] == 7:
+            first.write_text("{}")
+
+    monkeypatch.setattr(benchmark.BatchSummary, "add", replace_after_validation)
+    monkeypatch.setattr(sys, "argv", ["merge", str(source), "--output", str(target)])
+    merge_benchmarks.main()
+    assert (target / "runs/arm__seed_7.json").read_bytes() == original
+    normalized = (target / "runs/arm__seed_8.json").read_text()
+    assert merge_benchmarks.loads_strict(normalized) == {
+        **row, "seed": 8, "extra": [None, None, None], "key": 2,
+    }
+    assert json.loads((target / "summary.json").read_text())["completed_runs"] == 2
+
+
+def test_failed_merge_write_keeps_the_last_checkpoint(tmp_path, monkeypatch):
+    target = tmp_path / "saved.json"
+    target.write_bytes(b'{"seed": 7}')
+
+    def fail_replace(temporary, destination):
+        assert temporary.parent == tmp_path and destination == target
+        assert temporary.read_bytes() == b'{"seed": 8}'
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="interrupted"):
+        merge_benchmarks._publish_checkpoint(target, {"seed": 8}, b'{"seed": 8}')
+    assert target.read_bytes() == b'{"seed": 7}'
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize("different", ["environment", "backend", "binary"])
 def test_merge_requires_consistent_provenance_before_writing(tmp_path, monkeypatch, different):
     manifest = {
