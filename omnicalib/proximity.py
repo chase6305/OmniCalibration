@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 
 from ._rtree import intersection_batches, triangle_tree
 
-_PROJECTION_BATCH_PAIRS = 65536
+_PROJECTION_BATCH_PAIRS = 16384
 _MIN_CACHE_ROWS = 64
 _CACHE_PADDING_M = 0.0005
 
@@ -68,17 +68,19 @@ class CandidateCache:
 
         # Only attempt to retain a complete batch. If the padded search
         # overflows, stream the original, smaller boxes as usual.
-        if boxes.nbytes + len(boxes) * np.dtype(int).itemsize > self._remaining:
+        available = self._remaining - boxes.nbytes - len(boxes) * np.dtype(int).itemsize
+        capacity = min(max_pairs, available // np.dtype(np.int64).itemsize)
+        if capacity < 1:
             return None
         padded = boxes.copy()
         padded[:, :3] -= _CACHE_PADDING_M
         padded[:, 3:] += _CACHE_PADDING_M
-        _, faces, counts = next(intersection_batches(index.triangle_tree, padded, max_pairs))
-        if len(counts) != len(boxes) or len(faces) > max_pairs:
+        batches = intersection_batches(index.triangle_tree, padded, capacity, complete_only=True)
+        batch = next(batches, None)
+        if batch is None:
             return None
+        _, faces, counts = batch
         entry = _Neighborhood(padded, faces, counts)
-        if entry.nbytes > self._remaining:
-            return None
         self._entries[index] = entry
         self._remaining -= entry.nbytes
         return entry
@@ -98,8 +100,6 @@ class TriangleIndex:
         self.triangle_tree = triangle_tree(self.triangles)
 
     def query(self, points, max_distance=None, *, cache=None):
-        from trimesh.triangles import closest_point
-
         points = np.asarray(points, dtype=float)
         if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
             raise ValueError("Triangle query expects finite (N,3) points")
@@ -129,25 +129,35 @@ class TriangleIndex:
         for first, faces, counts in batches:
             if len(faces) == 0:
                 continue
-            rows = np.repeat(np.arange(first, first + len(counts)), counts)
-            observed = points[rows]
-            projected = closest_point(self.triangles[faces], observed)
-            delta = projected - observed
-            np.square(delta, out=delta)
-            squared = delta[:, 0] + delta[:, 1] + delta[:, 2]
-            # Reduce each group in linear time; exact ties choose the lowest
-            # face ID independently of candidate order and batch boundaries.
-            batch_counts = counts[counts > 0]
-            starts = np.r_[0, np.cumsum(batch_counts)[:-1]]
-            minimum_squared = np.minimum.reduceat(squared, starts)
-            nearest = squared == np.repeat(minimum_squared, batch_counts)
-            minimum_faces = np.minimum.reduceat(
-                np.where(nearest, faces, np.iinfo(faces.dtype).max), starts
+            rows, closest, squared, ids = _project_batch(
+                self.triangles, points, first, faces, counts
             )
-            winners = nearest & (faces == np.repeat(minimum_faces, batch_counts))
-            positions = np.arange(len(faces))
-            best = np.minimum.reduceat(np.where(winners, positions, len(faces)), starts)
-            result[rows[best]] = projected[best]
-            distances[rows[best]] = np.sqrt(squared[best])
-            triangle_ids[rows[best]] = faces[best]
+            result[rows] = closest
+            distances[rows] = np.sqrt(squared)
+            triangle_ids[rows] = ids
         return result, distances, triangle_ids
+
+
+def _project_batch(triangles, points, first, faces, counts):
+    """Project one complete batch and release pair-sized arrays before the next."""
+    from trimesh.triangles import closest_point
+
+    rows = np.repeat(np.arange(first, first + len(counts)), counts)
+    observed = points[rows]
+    projected = closest_point(triangles[faces], observed)
+    delta = projected - observed
+    np.square(delta, out=delta)
+    squared = delta[:, 0] + delta[:, 1] + delta[:, 2]
+    # Reduce each group in linear time; exact ties choose the lowest
+    # face ID independently of candidate order and batch boundaries.
+    batch_counts = counts[counts > 0]
+    starts = np.r_[0, np.cumsum(batch_counts)[:-1]]
+    minimum_squared = np.minimum.reduceat(squared, starts)
+    nearest = squared == np.repeat(minimum_squared, batch_counts)
+    minimum_faces = np.minimum.reduceat(
+        np.where(nearest, faces, np.iinfo(faces.dtype).max), starts
+    )
+    winners = nearest & (faces == np.repeat(minimum_faces, batch_counts))
+    positions = np.arange(len(faces))
+    best = np.minimum.reduceat(np.where(winners, positions, len(faces)), starts)
+    return rows[best], projected[best], squared[best], faces[best]

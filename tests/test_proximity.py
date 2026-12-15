@@ -91,9 +91,9 @@ def test_cached_intersections_recheck_hits_misses_and_face_ties(monkeypatch):
     calls = []
     original = proximity.intersection_batches
 
-    def record(tree, boxes, budget):
+    def record(tree, boxes, budget, **kwargs):
         calls.append(len(boxes))
-        yield from original(tree, boxes, budget)
+        yield from original(tree, boxes, budget, **kwargs)
 
     monkeypatch.setattr(proximity, "intersection_batches", record)
     actual = [index.query(p, 0.0, cache=cache) for p in inputs]
@@ -136,6 +136,9 @@ def test_candidate_cache_charges_all_meshes_and_releases_replaced_batches():
     cache = CandidateCache(1 << 20)
     indices[0].query(points, 0, cache=cache)
     size = cache._entries[indices[0]].nbytes
+    too_small = CandidateCache(size - 1)
+    indices[0].query(points, 0, cache=too_small)
+    assert not too_small._entries and too_small._remaining == size - 1
     cache = CandidateCache(size)
     for index in indices:
         index.query(points, 0, cache=cache)
@@ -201,7 +204,7 @@ def test_projection_batches_preserve_entire_query_groups(monkeypatch, pair_budge
     index = TriangleIndex(mesh)
     points = np.random.default_rng(91).normal(0, 0.25, (60, 3))
     limits = np.linspace(0.0, 0.4, len(points)) if limited else None
-    monkeypatch.setattr(proximity, "_PROJECTION_BATCH_PAIRS", 10**9)
+    monkeypatch.setattr(proximity, "_PROJECTION_BATCH_PAIRS", len(points) * len(mesh.faces))
     expected = index.query(points, limits)
     calls = []
     original = trimesh.triangles.closest_point

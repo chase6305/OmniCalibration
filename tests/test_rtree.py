@@ -102,6 +102,30 @@ def test_empty_bulk_intersections_and_invalid_shape():
 
 
 @pytest.mark.parametrize("scalar", [False, True])
+def test_complete_only_rejects_overflow_without_returning_partial_groups(scalar):
+    rtree = pytest.importorskip("rtree")
+    tree = rtree.index.Index(
+        ((i, (-1, -1, -1, 1, 1, 1), None) for i in range(17)),
+        properties=rtree.index.Property(dimension=3),
+    )
+
+    class ScalarAdapter:
+        def intersection(self, box):
+            return tree.intersection(box)
+
+    index = ScalarAdapter() if scalar else tree
+    hit, miss = np.zeros(6), np.full(6, 2.0)
+    for boxes, budget in [([hit], 16), ([miss, hit], 16), ([hit, miss, hit], 33)]:
+        assert not list(intersection_batches(index, boxes, budget, complete_only=True))
+    # An exact fit includes empty rows, even the trailing one.
+    batches = intersection_batches(index, [hit, miss, hit, miss], 34, complete_only=True)
+    (first, faces, counts), = batches
+    assert first == 0
+    np.testing.assert_array_equal(counts, [17, 0, 17, 0])
+    np.testing.assert_array_equal(np.sort(faces.reshape(2, 17)), [np.arange(17)] * 2)
+
+
+@pytest.mark.parametrize("scalar", [False, True])
 def test_streamed_batches_own_arrays_and_keep_distinct_query_results(scalar):
     rtree = pytest.importorskip("rtree")
     tree = rtree.index.Index(properties=rtree.index.Property(dimension=3))

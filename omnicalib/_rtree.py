@@ -28,6 +28,7 @@ SOFTWARE.
 
 import ctypes
 import operator
+from itertools import islice
 
 import numpy as np
 
@@ -62,26 +63,36 @@ def _pack_candidates(candidates):
     return np.asarray(faces, dtype=int), counts
 
 
-def _scalar_batches(tree, boxes, max_pairs):
+def _scalar_batches(tree, boxes, max_pairs, complete_only):
     first, pairs, candidates = 0, 0, []
     for row, box in enumerate(boxes):
-        ids = list(tree.intersection(box))
-        if candidates and pairs + len(ids) > max_pairs:
-            yield first, *_pack_candidates(candidates)
-            first, pairs, candidates = row, 0, []
+        ids = tree.intersection(box)
+        if complete_only:
+            ids = islice(ids, max_pairs - pairs + 1)
+        ids = list(ids)
+        if pairs + len(ids) > max_pairs:
+            if complete_only:
+                return
+            if candidates:
+                yield first, *_pack_candidates(candidates)
+                first, pairs, candidates = row, 0, []
         candidates.append(ids)
         pairs += len(ids)
     if candidates:
         yield first, *_pack_candidates(candidates)
 
 
-def intersection_batches(tree, boxes, max_pairs=65536):
+def intersection_batches(tree, boxes, max_pairs=65536, *, complete_only=False):
     """Yield (first row, face IDs, counts) for complete 3D query groups.
 
     Older libspatialindex builds and scalar-only adapters use the same scalar
     intersection API as before. Each batch owns its arrays. The pair target
     bounds candidate storage unless a single query has more intersections.
     Python integer sizes avoid NumPy 1.x unsigned-count promotion on growth.
+
+    For an optional cache fill, complete_only yields nothing unless the
+    entire request fits in one batch. This also avoids growing the native
+    buffer for a single dense row in an expanded search box.
     """
     from rtree import core
     from rtree.index import Index
@@ -97,7 +108,7 @@ def intersection_batches(tree, boxes, max_pairs=65536):
         return
     native = getattr(core.rt, "Index_Intersects_id_v", None)
     if not getattr(native, "argtypes", None) or not isinstance(tree, Index):
-        yield from _scalar_batches(tree, boxes, max_pairs)
+        yield from _scalar_batches(tree, boxes, max_pairs, complete_only)
         return
 
     lower = np.ascontiguousarray(boxes[:, :3], dtype=np.float64)
@@ -122,6 +133,8 @@ def intersection_batches(tree, boxes, max_pairs=65536):
             counts[first:].ctypes.data,
             ctypes.byref(completed),
         )
+        if complete_only and completed.value != count:
+            return
         if completed.value:
             batch_counts = counts[first : first + completed.value].astype(int)
             yield first, faces[: int(batch_counts.sum())].copy(), batch_counts
