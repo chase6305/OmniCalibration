@@ -1,0 +1,142 @@
+"""The optional hierarchy must reproduce the R-tree's inclusive search."""
+
+import gc
+import hashlib
+import weakref
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import omnicalib
+from omnicalib import proximity
+from omnicalib.proximity import CandidateCache, TriangleIndex
+
+
+@pytest.fixture
+def native():
+    if proximity._native is None:
+        pytest.skip("Optional C++ triangle accelerator is unavailable")
+    return proximity._native
+
+
+def test_disabled_stale_and_foreign_extensions_fall_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("OMNICALIB_DISABLE_NATIVE", "1")
+    assert proximity._load_native() is None
+    monkeypatch.delenv("OMNICALIB_DISABLE_NATIVE")
+    local = Path(proximity.__file__).parent / "_bvh.so"
+    module = SimpleNamespace(__file__=str(local), source_sha256="outdated")
+    monkeypatch.setattr(omnicalib, "_bvh", module, raising=False)
+    assert proximity._load_native() is None
+    module.__file__ = str(tmp_path / local.name)
+    module.source_sha256 = hashlib.sha256(local.with_suffix(".cpp").read_bytes()).hexdigest()
+    assert proximity._load_native() is None
+
+
+def test_explicit_backend_selection(monkeypatch):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    mesh = trimesh.creation.box()
+    with pytest.raises(ValueError, match="triangle search"):
+        TriangleIndex(mesh, backend="unknown")
+    monkeypatch.setattr(proximity, "_native", None)
+    assert TriangleIndex(mesh).backend == "rtree"
+    assert proximity.triangle_backend() == {"name": "rtree"}
+    with pytest.raises(RuntimeError, match="unavailable"):
+        TriangleIndex(mesh, backend="native")
+
+
+@pytest.mark.parametrize("scale", [0.001, 1.0, 100.0])
+def test_native_projections_agree_exactly_with_rtree(native, scale):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    rng = np.random.default_rng(2163)
+    mesh = trimesh.creation.icosphere(subdivisions=2, radius=scale)
+    index = TriangleIndex(mesh)
+    assert index.backend == "native"
+    reference = TriangleIndex(mesh, backend="rtree")
+    points = rng.normal(0, scale, (160, 6))[:, ::2]
+    points[:10] = mesh.vertices[:10]
+    limits = rng.uniform(0.0, scale, size=len(points))
+    limits[::3], limits[::7] = 0.0, np.inf
+    cache = CandidateCache(8 * 1024**2)
+    for bound in (None, 0.0, 0.25 * scale, limits):
+        expected = reference.query(points, bound)
+        result = index.query(points, bound, cache=cache)
+        for got, want in zip(result, expected, strict=True):
+            np.testing.assert_array_equal(got, want)
+            assert got.dtype == want.dtype
+            assert got.flags.writeable
+    assert not cache._entries
+
+
+def test_exact_ties_across_leaves_and_empty_rows(native):
+    trimesh = pytest.importorskip("trimesh")
+    # Duplicate faces in opposite winding order, plus collapsed triangles.
+    faces = np.tile([[0, 1, 2], [2, 1, 0], [1, 1, 1]], (101, 1))
+    mesh = trimesh.Trimesh(vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0]], faces=faces, process=False)
+    index = TriangleIndex(mesh, backend="native")
+    points = np.array([[2, 2, 2], [0.25, 0.25, 0], [1, 0, 0], [0, 0, 1], [0, 0.5, -0.125]])
+    hits, distances, ids = index.query(np.asfortranarray(points), [0, 0, 0, 0, 0.125])
+    np.testing.assert_array_equal(ids, [-1, 0, 0, -1, 0])
+    np.testing.assert_array_equal(distances, [np.inf, 0.0, 0.0, np.inf, 0.125])
+    assert np.isnan(hits[[0, 3]]).all()
+    np.testing.assert_array_equal(hits[-1], [0, 0.5, 0])
+
+
+def test_native_buffers_keep_geometry_alive_and_release_it_with_tree(native):
+    # A byte offset of one exercises unaligned, contiguous NumPy input.
+    storage = bytearray(1 + 9 * 8)
+    triangles = np.ndarray((1, 3, 3), np.float64, buffer=storage, offset=1)
+    triangles[0] = np.eye(3)
+    reference = weakref.ref(triangles)
+    tree = native.build(triangles)
+    del triangles
+    gc.collect()
+    assert reference() is not None
+    points = np.array([[0.0, 0.0, 1.0]])
+    result = native.project(tree, points, np.hstack([points, points]), 1e-13)
+    del tree
+    gc.collect()
+    assert reference() is None
+    np.testing.assert_array_equal(np.frombuffer(result[0]), points[0])
+    np.testing.assert_array_equal(np.frombuffer(result[2], dtype=np.int64), [0])
+
+
+def test_native_rejects_malformed_buffers_before_traversal(native):
+    for triangles in (
+        np.empty((0, 3, 3)),
+        np.zeros((3, 3)),
+        np.zeros((1, 3, 3), dtype=np.float32),
+        np.full((1, 3, 3), np.nan),
+        np.zeros((2, 3, 6))[:, :, ::2],
+    ):
+        with pytest.raises((ValueError, BufferError)):
+            native.build(triangles)
+    tree = native.build(np.eye(3)[None])
+    points, boxes = np.zeros((2, 3)), np.zeros((2, 6))
+    with pytest.raises(ValueError):
+        native.project(None, points, boxes, 1e-13)
+    for p, b in [(points[:1], boxes), (points, points), (points.astype(np.int64), boxes)]:
+        with pytest.raises(ValueError):
+            native.project(tree, p, b, 1e-13)
+
+
+@pytest.mark.parametrize("backend", ["rtree", "native"])
+@pytest.mark.parametrize("face", [[0, 0, 1], [0, 1, 0], [0, 1, 1]])
+def test_collapsed_edge_projects_to_the_remaining_segment_without_mutation(backend, face):
+    trimesh = pytest.importorskip("trimesh")
+    if backend == "native" and proximity._native is None:
+        pytest.skip("Optional C++ triangle accelerator is unavailable")
+    if backend == "rtree":
+        pytest.importorskip("rtree")
+    mesh = trimesh.Trimesh(vertices=[[0.0, 0, 0], [1.0, 0, 0]], faces=[face], process=False)
+    original = mesh.triangles.copy()
+    points = np.array([[-0.5, 0, 0], [0.25, 0.125, 0], [0.5, 0, 0], [2, 0, 0]])
+    with np.errstate(divide="raise", invalid="raise"):
+        result, distances, ids = TriangleIndex(mesh, backend=backend).query(points)
+    np.testing.assert_array_equal(result, [[0, 0, 0], [0.25, 0, 0], [0.5, 0, 0], [1, 0, 0]])
+    np.testing.assert_array_equal(distances, [0.5, 0.125, 0.0, 1.0])
+    np.testing.assert_array_equal(ids, [0, 0, 0, 0])
+    np.testing.assert_array_equal(mesh.triangles, original)

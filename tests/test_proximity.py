@@ -11,7 +11,7 @@ def test_query_index_owns_triangle_tree_independently_of_mesh_lifetime():
     trimesh = pytest.importorskip("trimesh")
     pytest.importorskip("rtree")
     mesh = trimesh.creation.box()
-    index = TriangleIndex(mesh)
+    index = TriangleIndex(mesh, backend="rtree")
     reference = weakref.ref(index.triangle_tree)
     del index
     gc.collect()
@@ -53,7 +53,7 @@ def test_vertex_cutoff_preserves_the_original_query_boxes(monkeypatch, limit):
     pytest.importorskip("rtree")
     from omnicalib import proximity
 
-    index = TriangleIndex(trimesh.creation.box())
+    index = TriangleIndex(trimesh.creation.box(), backend="rtree")
     points = np.array([[0.5, 0.5, 0.5], [0.1, 0.2, 0.5], [0.5, 0.5, 0.625], [4, 4, 4]])
     original = proximity.intersection_batches
     captured = []
@@ -78,7 +78,7 @@ def test_cached_intersections_recheck_hits_misses_and_face_ties(monkeypatch):
         faces=[[0, 1, 2], [2, 1, 0]],
         process=False,
     )
-    index = TriangleIndex(mesh)
+    index = TriangleIndex(mesh, backend="rtree")
     cache = CandidateCache(32 * 1024)
     points = np.tile([[0.2, 0.2, 0], [0.2, 0.2, 0.0002], [5, 5, 5]], (32, 1))
     moved = points.copy()
@@ -111,7 +111,7 @@ def test_cached_query_matches_streaming_under_pair_and_memory_limits(monkeypatch
     pytest.importorskip("rtree")
     from omnicalib import proximity
 
-    index = TriangleIndex(trimesh.creation.icosphere(subdivisions=1, radius=0.3))
+    index = TriangleIndex(trimesh.creation.icosphere(subdivisions=1, radius=0.3), backend="rtree")
     rng = np.random.default_rng(452)
     points = rng.normal(0, 0.2, (80, 3))
     limits = np.linspace(0.0, 0.4, len(points))
@@ -130,7 +130,7 @@ def test_cached_query_matches_streaming_under_pair_and_memory_limits(monkeypatch
 def test_candidate_cache_charges_all_meshes_and_releases_replaced_batches():
     trimesh = pytest.importorskip("trimesh")
     pytest.importorskip("rtree")
-    indices = [TriangleIndex(trimesh.creation.box()) for _ in range(2)]
+    indices = [TriangleIndex(trimesh.creation.box(), backend="rtree") for _ in range(2)]
     points = np.tile([[0.5, 0.5, 0.5]], (64, 1))
     # Size the cache from an actual batch so this works on both integer widths.
     cache = CandidateCache(1 << 20)
@@ -159,7 +159,7 @@ def test_distance_ties_choose_lowest_face_with_empty_groups():
         faces=[[0, 1, 2], [0, 1, 2]],
         process=False,
     )
-    index = TriangleIndex(mesh)
+    index = TriangleIndex(mesh, backend="rtree")
     tree = index.triangle_tree
 
     class ReversedTree:
@@ -201,7 +201,7 @@ def test_projection_batches_preserve_entire_query_groups(monkeypatch, pair_budge
     from omnicalib import proximity
 
     mesh = trimesh.creation.icosphere(subdivisions=1, radius=0.3)
-    index = TriangleIndex(mesh)
+    index = TriangleIndex(mesh, backend="rtree")
     points = np.random.default_rng(91).normal(0, 0.25, (60, 3))
     limits = np.linspace(0.0, 0.4, len(points)) if limited else None
     monkeypatch.setattr(proximity, "_PROJECTION_BATCH_PAIRS", len(points) * len(mesh.faces))

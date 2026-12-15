@@ -164,7 +164,7 @@ def test_dense_triangle_ties_match_scalar_candidate_order():
         faces=np.tile([[0, 1, 2]], (513, 1)),
         process=False,
     )
-    index = TriangleIndex(mesh)
+    index = TriangleIndex(mesh, backend="rtree")
     points = np.array([[5, 5, 5], [0.2, 0.2, 0.01], [6, 6, 6], [0.3, 0.3, 0]])
     bulk = index.query(points, [0.02, 0.02, 0.02, 0.0])
     np.testing.assert_array_equal(bulk[2], [-1, 0, -1, 0])

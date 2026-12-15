@@ -1,11 +1,14 @@
 """Cached, exact unsigned point-to-triangle queries for static link meshes.
 
-An R-tree bounds candidate triangles by the nearest mesh vertex distance.
+Bound candidate triangles by the nearest mesh vertex distance.
 Any nearer point must lie in that box, so the candidate reduction is exact.
-Unlike rebuilding per-query vertex trees, this keeps both indexes per mesh.
+Both the optional native hierarchy and the R-tree use inclusive boxes.
 """
 
+import hashlib
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -15,6 +18,51 @@ from ._rtree import intersection_batches, triangle_tree
 _PROJECTION_BATCH_PAIRS = 16384
 _MIN_CACHE_ROWS = 64
 _CACHE_PADDING_M = 0.0005
+
+
+def _load_native():
+    if os.environ.get("OMNICALIB_DISABLE_NATIVE") == "1":
+        return None
+    try:
+        from . import _bvh
+
+        if Path(_bvh.__file__).resolve().parent != Path(__file__).resolve().parent:
+            return None
+        # An editable checkout can change while an older extension is still
+        # installed. Only use the binary built from this copy of the source.
+        source = Path(__file__).with_name("_bvh.cpp").read_bytes()
+    except (ImportError, OSError):
+        return None
+    if getattr(_bvh, "source_sha256", None) == hashlib.sha256(source).hexdigest():
+        return _bvh
+    return None
+
+
+_native = _load_native()
+
+
+def triangle_backend():
+    """Identify the default implementation for benchmark manifests."""
+    if _native is None:
+        return {"name": "rtree"}
+    return {
+        "name": "native",
+        "binary_sha256": hashlib.sha256(Path(_native.__file__).read_bytes()).hexdigest(),
+    }
+
+
+def _projection_triangles(mesh):
+    triangles = np.ascontiguousarray(mesh.triangles, dtype=np.float64)
+    if triangles.ndim != 3 or triangles.shape[1:] != (3, 3) or not len(triangles):
+        raise ValueError("Expected nonempty 3D triangles with shape (N,3,3)")
+    # A repeated first vertex can give a 0/0 projection onto AB. Present
+    # [A,A,C] as [A,C,A] so the same segment has a usable first edge.
+    # Leave the caller's vertices, face numbering and normals intact.
+    repeated = (triangles[:, 0] == triangles[:, 1]).all(axis=1)
+    if repeated.any():
+        triangles = triangles.copy()
+        triangles[repeated, 1:] = triangles[repeated, 2:0:-1]
+    return triangles
 
 
 @dataclass
@@ -87,8 +135,15 @@ class CandidateCache:
 
 
 class TriangleIndex:
-    def __init__(self, mesh):
-        self.triangles = np.asarray(mesh.triangles)
+    """Index one static mesh, using the native hierarchy when available."""
+
+    def __init__(self, mesh, *, backend="auto"):
+        if backend == "auto":
+            backend = "native" if _native is not None else "rtree"
+        if backend not in ("native", "rtree"):
+            raise ValueError("Choose auto, native or rtree triangle search")
+        self.backend = backend
+        self.triangles = _projection_triangles(mesh)
         self.normals = np.asarray(mesh.face_normals)
         self.bounds = np.asarray(mesh.bounds)
         self.vertex_tree = cKDTree(
@@ -97,17 +152,19 @@ class TriangleIndex:
             balanced_tree=False,
             compact_nodes=False,
         )
-        self.triangle_tree = triangle_tree(self.triangles)
+        if backend == "native":
+            if _native is None:
+                raise RuntimeError("Native triangle search is unavailable")
+            self.triangle_tree = _native.build(self.triangles)
+        else:
+            self.triangle_tree = triangle_tree(self.triangles)
 
     def query(self, points, max_distance=None, *, cache=None):
         points = np.asarray(points, dtype=float)
         if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
             raise ValueError("Triangle query expects finite (N,3) points")
-        result = np.full_like(points, np.nan)
-        distances = np.full(len(points), np.inf)
-        triangle_ids = np.full(len(points), -1, dtype=int)
         if len(points) == 0:
-            return result, distances, triangle_ids
+            return np.empty((0, 3)), np.empty(0), np.empty(0, dtype=int)
         if max_distance is None:
             radii = self.vertex_tree.query(points)[0]
         else:
@@ -121,6 +178,28 @@ class TriangleIndex:
             np.minimum(radii, limits, out=radii)
         radii += 1e-10
         boxes = np.column_stack((points - radii[:, None], points + radii[:, None]))
+        if self.backend == "native":
+            from trimesh.constants import tol
+
+            # Traverse the same boxes and reduce hits in the leaves. No
+            # point-face arrays or per-frame candidate cache are needed.
+            closest, squared, ids = _native.project(
+                self.triangle_tree,
+                np.ascontiguousarray(points),
+                np.ascontiguousarray(boxes),
+                tol.zero,
+            )
+            distances = np.frombuffer(squared, dtype=np.float64)
+            np.sqrt(distances, out=distances)
+            return (
+                np.frombuffer(closest, dtype=np.float64).reshape(-1, 3),
+                distances,
+                np.frombuffer(ids, dtype=np.int64).astype(int, copy=False),
+            )
+
+        result = np.full_like(points, np.nan)
+        distances = np.full(len(points), np.inf)
+        triangle_ids = np.full(len(points), -1, dtype=int)
         cached = cache.lookup(self, boxes, _PROJECTION_BATCH_PAIRS) if cache is not None else None
         if cached is None:
             batches = intersection_batches(self.triangle_tree, boxes, _PROJECTION_BATCH_PAIRS)
@@ -153,10 +232,10 @@ def _project_batch(triangles, points, first, faces, counts):
     batch_counts = counts[counts > 0]
     starts = np.r_[0, np.cumsum(batch_counts)[:-1]]
     minimum_squared = np.minimum.reduceat(squared, starts)
+    if np.isnan(minimum_squared).any():
+        raise ValueError("Undefined triangle projection")
     nearest = squared == np.repeat(minimum_squared, batch_counts)
-    minimum_faces = np.minimum.reduceat(
-        np.where(nearest, faces, np.iinfo(faces.dtype).max), starts
-    )
+    minimum_faces = np.minimum.reduceat(np.where(nearest, faces, np.iinfo(faces.dtype).max), starts)
     winners = nearest & (faces == np.repeat(minimum_faces, batch_counts))
     positions = np.arange(len(faces))
     best = np.minimum.reduceat(np.where(winners, positions, len(faces)), starts)
