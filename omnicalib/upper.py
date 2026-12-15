@@ -13,9 +13,10 @@ from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 
 from .geometry import (
+    _inverse_batch,
+    _se3_log_batch,
     inverse,
     se3_exp,
-    se3_log,
     se3_pose_derivatives,
     transform_points,
     validate_transform,
@@ -1230,12 +1231,14 @@ def calibrate_wrist(
 
     def residual(x):
         transform = nominal @ se3_exp(x)
-        return np.concatenate(
-            [
-                se3_log(inverse(ai @ transform) @ transform @ bi) / sigma
-                for ai, bi in zip(a, b, strict=True)
-            ]
-        )
+        errors = np.empty((len(a), 6))
+        # A trajectory may supply all motion pairs. Bound temporary pose
+        # stacks while preserving the AX=XB residual and its row order.
+        for start in range(0, len(a), 4096):
+            rows = slice(start, start + 4096)
+            delta = _inverse_batch(a[rows] @ transform) @ transform @ b[rows]
+            errors[rows] = _se3_log_batch(delta) / sigma
+        return errors.ravel()
 
     fit = least_squares(residual, np.zeros(6), jac="3-point")
     return nominal @ se3_exp(fit.x), analyze(jacobian(residual, fit.x)), bool(fit.success)

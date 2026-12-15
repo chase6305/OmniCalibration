@@ -1,9 +1,34 @@
 import numpy as np
+from scipy.optimize import least_squares
 
-from omnicalib.geometry import pose, rotation_error_deg, se3_exp, so3_exp
+from omnicalib import upper
+from omnicalib.geometry import inverse, pose, rotation_error_deg, se3_exp, se3_log, so3_exp
 from omnicalib.kinematics import Joint, Robot
 from omnicalib.upper import DepthFrame
 from omnicalib.wrist import calibrate_eye_in_hand
+
+
+def test_wrist_motion_residual_order_across_chunks(monkeypatch):
+    rng = np.random.default_rng(391)
+    nominal = se3_exp(rng.normal(0, 0.1, 6))
+    body = np.array([se3_exp(x) for x in rng.normal(0, 0.3, (7, 6))])
+    camera = np.array([se3_exp(x) for x in rng.normal(0, 0.3, (7, 6))])
+    rows = np.arange(4097) % len(body)
+    sigma = np.array([0.02] * 3 + [0.01] * 3)
+
+    def inspect(residual, initial, **kwargs):
+        x = rng.normal(0, 0.1, 6)
+        t = nominal @ se3_exp(x)
+        expected = np.array(
+            [se3_log(inverse(a @ t) @ t @ b) / sigma for a, b in zip(body, camera, strict=True)]
+        )
+        np.testing.assert_array_equal(residual(x), expected[rows].ravel())
+        return least_squares(residual, initial, max_nfev=1, **kwargs)
+
+    monkeypatch.setattr(upper, "least_squares", inspect)
+    result, diagnostics, _ = upper.calibrate_wrist(body[rows], camera[rows], nominal, 0.02, 0.01)
+    np.testing.assert_array_equal(result, nominal)
+    assert diagnostics.rank == 6
 
 
 def test_corrected_arm_and_moving_root_are_projected_before_hand_eye():

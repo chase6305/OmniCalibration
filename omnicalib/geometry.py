@@ -45,6 +45,20 @@ def inverse(transform):
     return pose(r, -r @ transform[:3, 3])
 
 
+def _inverse_batch(transforms):
+    """Apply inverse to a stack of rigid transforms."""
+    # A noncontiguous stack can change the dot product order relative to
+    # negating each individual rotation before multiplying its translation.
+    if not transforms.flags.c_contiguous:
+        return np.array([inverse(t) for t in transforms])
+    rotation = transforms[:, :3, :3].swapaxes(1, 2)
+    result = np.empty((len(transforms), 4, 4))
+    result[:, :3, :3] = rotation
+    result[:, :3, 3:4] = -rotation @ transforms[:, :3, 3:4]
+    result[:, 3] = [0, 0, 0, 1]
+    return result
+
+
 def _left_jacobian(phi):
     angle = np.linalg.norm(phi)
     k = skew(phi)
@@ -128,7 +142,7 @@ def mean_se3(transforms, tolerance=1e-11, max_iterations=50):
         raise ValueError("At least one pose is required")
     mean = transforms[0].copy()
     for _ in range(max_iterations):
-        increment = np.mean([se3_log(inverse(mean) @ t) for t in transforms], axis=0)
+        increment = np.mean(_se3_log_batch(inverse(mean) @ transforms), axis=0)
         mean = mean @ se3_exp(increment)
         if np.linalg.norm(increment) < tolerance:
             return mean

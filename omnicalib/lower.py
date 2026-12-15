@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import least_squares
 
-from .geometry import inverse, mean_se3, se3_log
+from .geometry import _inverse_batch, _se3_log_batch, inverse, mean_se3
+from .kinematics import _MAX_BATCH_TRANSFORMS, _batch_fk
 from .observability import analyze, jacobian
 
 DEFAULT_ROTATION_SIGMA = np.deg2rad(0.1)
@@ -58,11 +59,27 @@ def calibrate_lower(
             raise ValueError("Invalid prior dimensions or indices")
     scale = np.r_[np.full(3, translation_sigma), np.full(3, rotation_sigma)]
 
+    forward = None
+    if len(q) * (len(getattr(robot, "joints", ())) + 1) <= _MAX_BATCH_TRANSFORMS:
+        links = (left_foot, right_foot) if gravity_residual is None else None
+        forward = _batch_fk(robot, links)
+
+    def relative_poses(offsets):
+        if forward is None:
+            transforms = [robot.fk(row + offsets) for row in q]
+            return np.array([inverse(t[left_foot]) @ t[right_foot] for t in transforms]), transforms
+        poses = forward(q + offsets)
+        relatives = _inverse_batch(poses[left_foot]) @ poses[right_foot]
+        transforms = None
+        if gravity_residual is not None:
+            # The callback may inspect or edit any link, including the root.
+            transforms = [{k: t[i].copy() for k, t in poses.items()} for i in range(len(q))]
+        return relatives, transforms
+
     def evaluate(offsets, include_prior):
-        transforms = [robot.fk(row + offsets) for row in q]
-        relatives = [inverse(t[left_foot]) @ t[right_foot] for t in transforms]
+        relatives, transforms = relative_poses(offsets)
         mean = mean_se3(relatives)
-        residuals = [se3_log(inverse(mean) @ c) / scale for c in relatives]
+        residuals = [(_se3_log_batch(inverse(mean) @ relatives) / scale).ravel()]
         if gravity_residual is not None:
             residuals.append(np.asarray(gravity_residual(q + offsets, transforms)).ravel())
         if include_prior and len(indices):
@@ -79,9 +96,7 @@ def calibrate_lower(
         xtol=1e-10,
         gtol=1e-9,
     )
-    relatives = [
-        inverse(t[left_foot]) @ t[right_foot] for t in [robot.fk(row + fit.x) for row in q]
-    ]
+    relatives, _ = relative_poses(fit.x)
     return LowerResult(
         fit.x,
         mean_se3(relatives),

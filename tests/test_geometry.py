@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from omnicalib.geometry import (
+    _inverse_batch,
     _se3_log_batch,
     inverse,
     mean_se3,
@@ -34,6 +35,22 @@ def test_batched_logs_match_scalar_at_both_rotation_branches():
     transforms[:, :3, 3] = rng.normal(size=axes.shape)
     for group in (transforms[::-1], transforms[:2], transforms[-1:]):
         np.testing.assert_array_equal(_se3_log_batch(group), [se3_log(t) for t in group])
+
+
+def test_stacked_inverse_and_pose_mean_keep_scalar_rounding():
+    rng = np.random.default_rng(408791)
+    poses = se3_exp(rng.normal(size=6)) @ np.array(
+        [se3_exp(row) for row in rng.normal(0, 0.01, (17, 6))]
+    )
+    for stack in (poses, poses[::-1], np.asfortranarray(poses), poses.astype(np.float32)):
+        np.testing.assert_array_equal(_inverse_batch(stack), [inverse(t) for t in stack])
+        mean = stack[0].copy()
+        for _ in range(50):
+            step = np.mean([se3_log(inverse(mean) @ t) for t in stack], axis=0)
+            mean = mean @ se3_exp(step)
+            if np.linalg.norm(step) < 1e-11:
+                break
+        np.testing.assert_array_equal(mean_se3(stack), mean)
 
 
 def test_pose_derivatives_match_six_full_pose_differences_exactly():

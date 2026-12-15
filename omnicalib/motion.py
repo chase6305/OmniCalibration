@@ -10,10 +10,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from .geometry import _se3_log_batch, inverse, se3_log, so3_exp, validate_transform
-from .kinematics import _batch_fk
-
-# Bound the workspace occupied by simultaneous 4x4 link transforms.
-_MAX_BATCH_TRANSFORMS = 32768
+from .kinematics import _MAX_BATCH_TRANSFORMS, _batch_fk
 
 
 @dataclass

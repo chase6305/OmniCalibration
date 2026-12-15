@@ -10,6 +10,9 @@ from scipy.spatial.transform import Rotation
 
 from .geometry import pose, so3_exp
 
+# Bound the workspace occupied by simultaneous 4x4 link transforms.
+_MAX_BATCH_TRANSFORMS = 32768
+
 
 @dataclass
 class Joint:
