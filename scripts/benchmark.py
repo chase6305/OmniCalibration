@@ -4,10 +4,8 @@
 import argparse
 import hashlib
 import importlib
-import importlib.metadata
 import json
 import os
-import platform
 import shutil
 import time
 import traceback
@@ -23,7 +21,7 @@ import numpy as np
 from omnicalib.assets import run_asset_demo
 from omnicalib.proximity import triangle_backend
 from omnicalib.render import DepthNoise, RenderCache
-from omnicalib.reporting import file_sha256, write_json
+from omnicalib.reporting import environment_versions, file_sha256, write_json
 from omnicalib.reporting import source_fingerprint as package_fingerprint
 
 # Load numerical modules before recording a source snapshot. Later edits to
@@ -36,11 +34,15 @@ def source_fingerprint(root):
     return package_fingerprint(root / "omnicalib")
 
 
+def _case_settings(plan, case):
+    return {**plan.get("defaults", {}), **case.get("settings", {})}
+
+
 def verify_resume_inputs(
     directory, previous, plan, seeds, fingerprint, environment, root, asset_root_override=None,
     *, backend=None,
 ):
-    """Refuse stale caches before changing an existing batch's metadata."""
+    """Validate inputs and index reusable checkpoints before changing any metadata."""
     for name, old, new in (
         ("source", previous["source_sha256"], fingerprint),
         ("plan", previous["plan"], plan),
@@ -64,17 +66,35 @@ def verify_resume_inputs(
             raise ValueError("Resume asset location differs; use a new output directory")
         if file_sha256(base / config["urdf"]) != recorded["urdf_sha256"]:
             raise ValueError("Resume URDF differs; use a new output directory")
-    checked = set()
+    cases = {case["id"]: case for case in plan["cases"]}
+    run_seeds = set(seeds)
+    checkpoints, checked = {}, set()
     for path in (directory / "runs").glob("*.json"):
         row = json.loads(path.read_text())
         if row.get("source_sha256") != fingerprint:
             raise ValueError("Existing runs use a different source; use a new output directory")
+        # Merged runs have no settings hash in their filenames. Use their
+        # verified case and seed to resume either naming convention.
+        key = row.get("case"), row.get("seed")
+        case = cases.get(key[0])
+        if case is None or key[1] not in run_seeds or key in checkpoints:
+            raise ValueError(f"Unexpected or duplicate checkpoint {key}")
+        config = previous["input_configs"][case["config"]]
+        if (
+            row.get("config_sha256") != config["sha256"]
+            or row.get("settings") != _case_settings(plan, case)
+            or row.get("expected_observable", True) != case.get("expected_observable", True)
+            or ("result" not in row and "error" not in row)
+        ):
+            raise ValueError(f"Checkpoint {key} differs from the frozen plan")
+        checkpoints[key] = path
         for mesh in row.get("result", {}).get("mesh_sources", []):
-            key = mesh["path"], mesh["sha256"]
-            if key not in checked:
+            mesh_key = mesh["path"], mesh["sha256"]
+            if mesh_key not in checked:
                 if file_sha256(mesh["path"]) != mesh["sha256"]:
                     raise ValueError("Resume mesh differs; use a new output directory")
-                checked.add(key)
+                checked.add(mesh_key)
+    return checkpoints
 
 
 def summarize(records):
@@ -193,23 +213,18 @@ def main():
         "render_cache_limits_mib": [args.render_cache_mib],
         "plan": plan,
         "seeds": seeds,
-        "environment": {
-            "python": platform.python_version(),
-            **{
-                name: importlib.metadata.version(name)
-                for name in ("numpy", "scipy", "trimesh", "rtree", "embreex")
-            },
-        },
+        "environment": environment_versions(),
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "validation": "synthetic modeled geometry; no hardware or control",
     }
     existing_manifest = args.output / "manifest.json"
+    checkpoints = {}
     if existing_manifest.exists():
         if not args.resume:
             raise SystemExit("Batch already exists; use --resume or a new output directory")
         previous = json.loads(existing_manifest.read_text())
         try:
-            verify_resume_inputs(
+            checkpoints = verify_resume_inputs(
                 args.output,
                 previous,
                 plan,
@@ -222,14 +237,16 @@ def main():
             )
         except (ValueError, FileNotFoundError) as error:
             raise SystemExit(str(error)) from None
-        # The cache can be resized between processes without changing the
-        # numerical inputs. Keep every limit used for timing interpretation.
+        # Preserve merge provenance. The cache can be resized between
+        # processes, so keep every limit used for timing interpretation.
+        manifest = {**previous, **manifest}
         manifest["render_cache_limits_mib"] = sorted(
             set(previous.get("render_cache_limits_mib", [0])) | {args.render_cache_mib}
         )
         manifest["started_utc"] = previous["started_utc"]
         manifest["resumed_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    write_json(args.output / "manifest.json", manifest)
+    elif any((args.output / "runs").glob("*.json")):
+        raise SystemExit("Existing runs have no manifest. Use a new output directory.")
     snapshot = args.output / "source_snapshots" / fingerprint
     if not snapshot.exists():
         snapshot.mkdir(parents=True)
@@ -264,29 +281,32 @@ def main():
             "asset_root": str(asset_root),
             "urdf_sha256": file_sha256(asset_root / config["urdf"]),
         }
+    # Publish once, with all inputs in place. An interrupted setup must not
+    # replace the previous checkpoint with an incomplete manifest.
     manifest["input_configs"] = input_configs
     write_json(args.output / "manifest.json", manifest)
     cases = [c for c in plan["cases"] if args.case is None or c["id"] in args.case]
     total = len(cases) * len(seeds)
     for index, (case, seed) in enumerate((c, s) for c in cases for s in seeds):
-        settings = {**plan.get("defaults", {}), **case.get("settings", {})}
-        key = hashlib.sha256(
-            json.dumps(
-                {
-                    "source": fingerprint,
-                    "settings": settings,
-                    "case": case,
-                    "seed": seed,
-                    "config_sha256": input_configs[case["config"]]["sha256"],
-                },
-                sort_keys=True,
-            ).encode()
-        ).hexdigest()[:12]
-        path = args.output / "runs" / f"{case['id']}__seed_{seed}__{key}.json"
-        if args.resume and path.exists():
-            record = json.loads(path.read_text())
+        checkpoint = checkpoints.get((case["id"], seed))
+        if checkpoint is not None:
+            record = json.loads(checkpoint.read_text())
             print(f"[{index + 1}/{total}] cached {case['id']} seed={seed}", flush=True)
         else:
+            settings = _case_settings(plan, case)
+            key = hashlib.sha256(
+                json.dumps(
+                    {
+                        "source": fingerprint,
+                        "settings": settings,
+                        "case": case,
+                        "seed": seed,
+                        "config_sha256": input_configs[case["config"]]["sha256"],
+                    },
+                    sort_keys=True,
+                ).encode()
+            ).hexdigest()[:12]
+            path = args.output / "runs" / f"{case['id']}__seed_{seed}__{key}.json"
             print(f"[{index + 1}/{total}] {case['id']} seed={seed}", flush=True)
             record = {
                 "case": case["id"],
@@ -326,6 +346,10 @@ def main():
                 print(f"  ERROR: {type(error).__name__}: {error}", flush=True)
             write_json(path, record)
         records.append(record)
+        if checkpoint is not None and index + 1 < total:
+            # A cached run has no new checkpoint to publish. Summarize on
+            # the next new run or once at the end of a fully cached batch.
+            continue
         write_json(
             args.output / "summary.json",
             {

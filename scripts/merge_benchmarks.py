@@ -7,9 +7,12 @@ import shutil
 import time
 from pathlib import Path
 
-from benchmark import summarize
-
 from omnicalib.reporting import write_json
+
+if __package__:
+    from .benchmark import summarize
+else:
+    from benchmark import summarize
 
 
 def main():
