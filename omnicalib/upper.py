@@ -136,10 +136,13 @@ class UpperResult:
 
 @dataclass
 class _MatchGroup:
+    """A fixed association, with source rows when produced by frame matching."""
+
     link: str
     local_points: np.ndarray
     local_normals: np.ndarray
     observed: np.ndarray
+    rows: np.ndarray | None = None
 
 
 class _UpperObjective:
@@ -287,6 +290,67 @@ class _UpperObjective:
         return self._cached_residual.copy()
 
 
+def _match_triangles(surfaces, transforms, observed, distance, surface_distance_normals, previous):
+    """Use the last projected points only to bound a fresh nearest-surface search."""
+    from .proximity import TriangleIndex
+
+    count = len(observed)
+    best_distance = np.full(count, distance, dtype=float)
+    limits = best_distance.copy()
+    for group in previous:
+        if group.rows is None:
+            continue
+        # The old point is still on this link after the robot moves. Its
+        # current distance bounds the nearest point across *all* links.
+        moved = transform_points(transforms[group.link], group.local_points)
+        separation = np.linalg.norm(observed[group.rows] - moved, axis=1)
+        limits[group.rows] = np.fmin(distance, separation + 1e-10)
+
+    best_surface = np.full(count, -1, dtype=int)
+    best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
+
+    def search(radii):
+        for i, surface in enumerate(surfaces):
+            if surface._triangle_index is None:
+                surface._triangle_index = TriangleIndex(surface.mesh)
+            index = surface._triangle_index
+            local = transform_points(inverse(transforms[surface.link]), observed)
+            box_delta = np.maximum(
+                np.maximum(index.bounds[0] - local, local - index.bounds[1]), 0.0
+            )
+            lower = np.linalg.norm(box_delta, axis=1)
+            candidate = np.flatnonzero((lower < best_distance) & (lower <= radii))
+            if not len(candidate):
+                continue
+            closest, distances, triangle = index.query(
+                local[candidate], np.minimum(best_distance[candidate], radii[candidate])
+            )
+            # A bounded query may return a farther triangle. Only actual
+            # improvements inside the search radius can certify a match.
+            better = (distances < best_distance[candidate]) & (distances <= radii[candidate])
+            rows = candidate[better]
+            if not len(rows):
+                continue
+            best_surface[rows], best_distance[rows] = i, distances[better]
+            best_points[rows] = closest[better]
+            normals = index.normals[triangle[better]]
+            if surface_distance_normals:
+                delta = local[rows] - best_points[rows]
+                lengths = np.linalg.norm(delta, axis=1)
+                valid = lengths > 1e-10
+                sign = np.where(np.sum(normals * delta, axis=1) < 0, -1.0, 1.0)
+                normals[valid] = delta[valid] / lengths[valid, None] * sign[valid, None]
+            best_normals[rows] = normals
+
+    search(limits)
+    # A numerically optimistic bound must never drop an observation. Unmatched
+    # rows searched at the original gate already have a definitive result.
+    retry = best_distance > limits
+    if retry.any():
+        search(np.where(retry, distance, -1.0))
+    return best_distance, best_surface, best_points, best_normals
+
+
 def _match_frame(
     robot,
     surfaces,
@@ -299,15 +363,16 @@ def _match_frame(
     surface_distance_normals=True,
     trim_scope="link",
     depth_scale=1.0,
+    previous=(),
 ):
     """Match in link-local coordinates so full meshes stay static and indexed."""
     transforms = _frame_fk(robot, frame, offsets)
     observed = transform_points(camera, frame.points_camera * depth_scale)
-    count = len(observed)
-    best_distance = np.full(count, distance)
-    best_surface = np.full(count, -1, dtype=int)
-    best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
     if matching == "sampled":
+        count = len(observed)
+        best_distance = np.full(count, distance)
+        best_surface = np.full(count, -1, dtype=int)
+        best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
         model = np.concatenate([transform_points(transforms[s.link], s.points) for s in surfaces])
         distances, indices = cKDTree(model).query(observed)
         starts = np.r_[0, np.cumsum([len(s.points) for s in surfaces])]
@@ -321,34 +386,9 @@ def _match_frame(
             best_points[rows] = surface.points[local_indices]
             best_normals[rows] = surface.normals[local_indices]
     else:
-        from .proximity import TriangleIndex
-
-        for i, surface in enumerate(surfaces):
-            if surface._triangle_index is None:
-                surface._triangle_index = TriangleIndex(surface.mesh)
-            local = transform_points(inverse(transforms[surface.link]), observed)
-            bounds = surface.mesh.bounds
-            # Conservative distance to an AABB: skip points whose exact closest
-            # triangle cannot improve the current best. No approximate k-NN.
-            box_delta = np.maximum(np.maximum(bounds[0] - local, local - bounds[1]), 0.0)
-            candidate = np.flatnonzero(np.linalg.norm(box_delta, axis=1) < best_distance)
-            if len(candidate) == 0:
-                continue
-            closest, distances, triangle = surface._triangle_index.query(
-                local[candidate], best_distance[candidate]
-            )
-            better = distances < best_distance[candidate]
-            rows = candidate[better]
-            best_surface[rows], best_distance[rows] = i, distances[better]
-            best_points[rows] = closest[better]
-            normals = surface.mesh.face_normals[triangle[better]].copy()
-            if surface_distance_normals and len(rows):
-                delta = local[rows] - closest[better]
-                lengths = np.linalg.norm(delta, axis=1)
-                valid = lengths > 1e-10
-                sign = np.where(np.sum(normals * delta, axis=1) < 0, -1.0, 1.0)
-                normals[valid] = delta[valid] / lengths[valid, None] * sign[valid, None]
-            best_normals[rows] = normals
+        best_distance, best_surface, best_points, best_normals = _match_triangles(
+            surfaces, transforms, observed, distance, surface_distance_normals, previous
+        )
     retained = best_surface >= 0
     if trim_fraction and retained.any():
         if trim_scope == "frame":
@@ -367,7 +407,11 @@ def _match_frame(
         if len(rows):
             groups.append(
                 _MatchGroup(
-                    surface.link, best_points[rows], best_normals[rows], frame.points_camera[rows]
+                    surface.link,
+                    best_points[rows],
+                    best_normals[rows],
+                    frame.points_camera[rows],
+                    rows,
                 )
             )
     return groups
@@ -510,7 +554,7 @@ def _retry_camera_fit(
 def _initialize_camera(
     robot,
     surfaces,
-    frames,
+    match_frames,
     chest_nominal,
     x,
     layout,
@@ -518,9 +562,6 @@ def _initialize_camera(
     *,
     sigma,
     correspondence_distance,
-    matching,
-    surface_distance_normals,
-    trim_scope,
     robust_scale,
     estimate_depth_scale,
     axial_floor_fraction,
@@ -536,23 +577,10 @@ def _initialize_camera(
     independent = robot.calibration_independent_links()
     if any(surface.link in independent for surface in surfaces):
         for camera_iteration in range(4):
-            camera = chest_nominal @ se3_exp(layout.camera_correction(x))
-            anchor_matches = []
-            for frame in frames:
-                groups = _match_frame(
-                    robot,
-                    surfaces,
-                    frame,
-                    np.zeros(n),
-                    camera,
-                    correspondence_distance,
-                    matching,
-                    0.0,
-                    surface_distance_normals,
-                    trim_scope,
-                    layout.depth_scale(x),
-                )
-                anchor_matches.append((frame, [g for g in groups if g.link in independent]))
+            anchor_matches = [
+                (frame, [group for group in groups if group.link in independent])
+                for frame, groups in match_frames(x, correspondence_distance, 0.0)
+            ]
             count = sum(len(g.observed) for _, groups in anchor_matches for g in groups)
             if count < 6:
                 break
@@ -767,21 +795,45 @@ def calibrate_upper(
     def correction(parameters):
         return layout.camera_correction(parameters)
 
+    # Keep only the latest groups for each frame in this solve. Camera
+    # retries and local continuations start with their own search state.
+    previous = [() for _ in frames]
+
+    def match_frames(parameters, distance, active_trim):
+        camera = chest_nominal @ se3_exp(correction(parameters))
+        matches = []
+        for i, frame in enumerate(frames):
+            groups = _match_frame(
+                robot,
+                surfaces,
+                frame,
+                parameters[:n],
+                camera,
+                distance,
+                matching,
+                active_trim,
+                surface_distance_normals,
+                trim_scope,
+                layout.depth_scale(parameters),
+                previous=previous[i],
+            )
+            if matching == "triangle":
+                previous[i] = groups
+            matches.append((frame, groups))
+        return matches
+
     initialization = {"used": False, "reason": "disabled or no independent geometry"}
     if initialize_camera and estimate_camera and initial is None:
         initialization = _initialize_camera(
             robot,
             surfaces,
-            frames,
+            match_frames,
             chest_nominal,
             x,
             layout,
             bounds,
             sigma=sigma,
             correspondence_distance=schedule[0],
-            matching=matching,
-            surface_distance_normals=surface_distance_normals,
-            trim_scope=trim_scope,
             robust_scale=robust_scale,
             estimate_depth_scale=estimate_depth_scale,
             axial_floor_fraction=axial_floor_fraction,
@@ -789,29 +841,8 @@ def calibrate_upper(
         )
 
     def correspondences(parameters, iteration, schedule_level):
-        camera = chest_nominal @ se3_exp(correction(parameters))
-        matches = []
-        distance = schedule[schedule_level]
         active_trim = trim_fraction if iteration >= trim_start_iteration else 0.0
-        for frame in frames:
-            matches.append(
-                (
-                    frame,
-                    _match_frame(
-                        robot,
-                        surfaces,
-                        frame,
-                        parameters[:n],
-                        camera,
-                        distance,
-                        matching,
-                        active_trim,
-                        surface_distance_normals,
-                        trim_scope,
-                        layout.depth_scale(parameters),
-                    ),
-                )
-            )
+        matches = match_frames(parameters, schedule[schedule_level], active_trim)
         if sum(len(g.observed) for _, groups in matches for g in groups) < len(x):
             raise ValueError("Insufficient ICP correspondences; check initial pose and masks")
         return matches

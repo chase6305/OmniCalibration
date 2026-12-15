@@ -3,7 +3,105 @@ import pytest
 
 from omnicalib.geometry import pose, transform_points
 from omnicalib.kinematics import Joint, Robot
-from omnicalib.upper import DepthFrame, Surface, calibrate_upper
+from omnicalib.upper import DepthFrame, Surface, _match_frame, calibrate_upper
+
+
+def _parallel_plates():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    joint = Joint("slide", "base", "arm", pose(), np.array([0.0, 0.0, 1.0]), "prismatic")
+    mesh = trimesh.Trimesh(
+        vertices=[[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]],
+        faces=[[0, 1, 2], [0, 2, 3]],
+        process=False,
+    )
+    return Robot("base", [joint]), [
+        Surface(link, [[0, 0, 0]], [[0, 0, 1]], mesh) for link in ("base", "arm")
+    ]
+
+
+def _assert_same_matches(actual, expected):
+    assert [group.link for group in actual] == [group.link for group in expected]
+    for got, want in zip(actual, expected, strict=True):
+        for field in ("rows", "local_points", "local_normals", "observed"):
+            np.testing.assert_array_equal(getattr(got, field), getattr(want, field))
+
+
+def test_previous_points_shrink_search_but_do_not_fix_the_winning_link(monkeypatch):
+    robot, surfaces = _parallel_plates()
+    frame = DepthFrame([0.25], [[0, 0, 0.1875], [0, 0, -0.25], [0, 0, 0.625]])
+
+    def match(offset, previous=()):
+        return _match_frame(
+            robot, surfaces, frame, [offset], np.eye(4), 0.25, "triangle", 0, previous=previous
+        )
+
+    first = match(0.0)
+    assert [group.link for group in first] == ["arm"]
+    np.testing.assert_array_equal(first[0].rows, [0])
+    limits = []
+    index = surfaces[1]._triangle_index
+    query = index.query
+
+    def record(points, max_distance):
+        limits.extend(max_distance)
+        return query(points, max_distance)
+
+    monkeypatch.setattr(index, "query", record)
+    _assert_same_matches(match(0.0, first), first)
+    assert len(limits) == 1 and 0.0625 <= limits[0] < 0.25
+
+    # The two plates are now equidistant from row 0. Original surface order
+    # wins. Rows exactly at the gate stay out, even if they were unmatched.
+    tied = match(0.125, first)
+    _assert_same_matches(tied, match(0.125))
+    assert [group.link for group in tied] == ["base"]
+    np.testing.assert_array_equal(tied[0].rows, [0])
+    # A previously rejected row can enter on the next pose.
+    moved = match(0.25, tied)
+    _assert_same_matches(moved, match(0.25))
+    np.testing.assert_array_equal(moved[1].rows, [2])
+
+
+def test_overly_tight_previous_bound_retries_at_the_original_gate():
+    robot, surfaces = _parallel_plates()
+    frame = DepthFrame([0.25], [[0, 0, 0.0625], [0, 0, 0.125], [0, 0, 1]])
+    args = (robot, surfaces, frame, [0.0], np.eye(4), 0.2, "triangle", 0)
+    previous = _match_frame(*args)
+    # Simulate a projected witness that is numerically off the surface.
+    previous[0].local_points[0] = frame.points_camera[0]
+    _assert_same_matches(_match_frame(*args, previous=previous), _match_frame(*args))
+
+
+@pytest.mark.parametrize("scope", ["link", "frame"])
+@pytest.mark.parametrize("distance_normals", [True, False])
+def test_motion_scale_and_trimming_match_full_search(scope, distance_normals):
+    robot, surfaces = _parallel_plates()
+    rng = np.random.default_rng(740)
+    frame = DepthFrame([0.25], rng.uniform([-1.2, -1.2, -0.1], [1.2, 1.2, 0.4], (180, 3)))
+    previous = ()
+    for shift, scale, gate, trim in [
+        (0.0, 1.0, 0.2, 0.15),
+        (0.01, 1.01, 0.15, 0.0),
+        (0.02, 0.99, 0.08, 0.35),
+        (-0.1, 1.0, 0.03, 0.1),
+    ]:
+        camera = pose(translation=[0.1, 0, -shift])
+        args = (
+            robot,
+            surfaces,
+            frame,
+            [shift],
+            camera,
+            gate,
+            "triangle",
+            trim,
+            distance_normals,
+            scope,
+            scale,
+        )
+        previous = _match_frame(*args, previous=previous)
+        _assert_same_matches(previous, _match_frame(*args))
 
 
 def test_independent_box_points_do_not_need_template_sample_coincidence():
