@@ -1,6 +1,7 @@
 """URDF FK with fixed, revolute, continuous, prismatic and mimic joints."""
 
 import xml.etree.ElementTree as ET
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,11 +106,30 @@ class Robot:
             raise ValueError("Expected one finite value for each independent joint")
         return positions
 
+    def _for_links(self, links):
+        """Limit FK to these links and their ancestors, keeping the full joint state."""
+        required = set(links)
+        ordered = []
+        for joint in reversed(self._ordered):
+            if joint.child in required:
+                ordered.append(joint)
+                required.add(joint.parent)
+        # Keep the resolved coefficients, including mimic sources on branches
+        # whose own poses are unused. The original model remains available.
+        view = copy(self)
+        view._ordered = ordered[::-1]
+        return view
+
     def _forward(self, q, with_jacobians=False):
         transforms = {self.root: np.eye(4)}
         screws = {self.root: np.zeros((6, len(self.active_names)))} if with_jacobians else None
         for joint in self._ordered:
             before = transforms[joint.parent] @ joint.origin
+            if joint.kind == "fixed":
+                transforms[joint.child] = before
+                if with_jacobians:
+                    screws[joint.child] = screws[joint.parent].copy()
+                continue
             motion = np.eye(4)
             coeff = self._coefficients[joint.name]
             value = coeff @ q + self._constant[joint.name]
@@ -238,6 +258,9 @@ class SelectedRobot:
                 "Per-frame fixed positions must name only uncalibrated independent joints"
             )
         return self.fixed_positions | fixed_positions | dict(zip(self.active_names, q, strict=True))
+
+    def _for_links(self, links):
+        return self.robot._for_links(links).select(self.active_names, self.fixed_positions)
 
     def fk(self, q, fixed_positions=None):
         return self.robot.fk(self._full_positions(q, fixed_positions))

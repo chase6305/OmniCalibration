@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from omnicalib.geometry import transform_points
-from omnicalib.kinematics import Robot, _rotation_screw
+from omnicalib.geometry import pose, transform_points
+from omnicalib.kinematics import Joint, Robot, _rotation_screw
 from omnicalib.observability import jacobian
 
 
@@ -11,6 +11,37 @@ def test_rotation_screw_matches_spatial_cross_product_exactly():
     for axis, origin in rng.normal(size=(32, 2, 3)):
         expected = np.concatenate((-np.cross(axis, origin), axis))
         np.testing.assert_array_equal(_rotation_screw(axis, origin), expected)
+
+
+def test_partial_fk_keeps_mimic_sources_and_per_frame_positions_on_unused_branches():
+    x, y, z = np.eye(3)
+    robot = Robot(
+        "base",
+        [
+            Joint("motor", "base", "unused_rotor", pose(), z),
+            Joint("travel", "base", "unused_slide", pose(), x, "prismatic"),
+            Joint("mount", "base", "anchor", pose(translation=x), y, "fixed"),
+            Joint("wrist", "anchor", "hand", pose(), z, mimic="motor", multiplier=-0.5),
+            Joint("grip", "hand", "finger", pose(), y, "prismatic", mimic="travel"),
+            Joint("tip", "finger", "target", pose(translation=z), x, "fixed"),
+        ],
+    ).select(["motor"], {"travel": 0.1})
+    subset = robot._for_links(["target"])
+    assert subset.active_names == robot.active_names
+    assert subset.calibration_independent_links() == {"base", "anchor"}
+    for q, fixed in [([0.0], None), ([0.37], {"travel": -0.21})]:
+        transforms, jacobians = robot.fk_with_jacobian(q, fixed)
+        actual, screws = subset.fk_with_jacobian(q, fixed)
+        assert set(actual) == set(screws) == {"base", "anchor", "hand", "finger", "target"}
+        assert set(transforms) - set(actual) == {"unused_rotor", "unused_slide"}
+        for name in actual:
+            np.testing.assert_array_equal(actual[name], transforms[name])
+            np.testing.assert_array_equal(screws[name], jacobians[name])
+        assert np.linalg.norm(screws["target"]) > 0
+        assert not np.shares_memory(screws["target"], screws["finger"])
+    assert set(subset._for_links(["base"]).fk([0.1])) == {"base"}
+    with pytest.raises(ValueError, match="uncalibrated"):
+        subset.fk([0.1], {"motor": 0.0})
 
 
 def test_urdf_origin_axis_and_mimic(tmp_path):

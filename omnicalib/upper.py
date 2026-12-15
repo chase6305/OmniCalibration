@@ -628,6 +628,7 @@ def _initialize_camera(
     initialization = {"used": False, "reason": "disabled or no independent geometry"}
     independent = robot.calibration_independent_links()
     if any(surface.link in independent for surface in surfaces):
+        anchor_robot = robot._for_links(independent) if hasattr(robot, "_for_links") else robot
         for camera_iteration in range(4):
             anchor_matches = [
                 (frame, [group for group in groups if group.link in independent])
@@ -637,7 +638,7 @@ def _initialize_camera(
             if count < 6:
                 break
             anchor = _UpperObjective(
-                robot,
+                anchor_robot,
                 anchor_matches,
                 chest_nominal,
                 sigma=sigma,
@@ -797,6 +798,8 @@ def calibrate_upper(
         raise ValueError("Invalid ICP noise/distance/iteration parameters")
     if not frames or not surfaces:
         raise ValueError("Frames and surfaces must be nonempty")
+    if hasattr(robot, "_for_links"):
+        robot = robot._for_links(surface.link for surface in surfaces)
     if matching not in ("sampled", "triangle") or not 0 <= trim_fraction < 1:
         raise ValueError("Choose sampled/triangle matching and 0 <= trim_fraction < 1")
     if trim_scope not in ("link", "frame"):
