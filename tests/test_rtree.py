@@ -1,7 +1,35 @@
 import numpy as np
 import pytest
 
-from omnicalib._rtree import intersection_batches
+from omnicalib._rtree import intersection_batches, triangle_tree
+
+
+@pytest.mark.parametrize("backend", ["installed", "missing", "unbound"])
+def test_triangle_tree_matches_inclusive_bounds_and_original_face_ids(monkeypatch, backend):
+    pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    from rtree import core
+
+    if backend != "installed":
+        symbol = None if backend == "missing" else lambda *args: None
+        monkeypatch.setattr(core.rt, "Index_CreateWithArray", symbol, raising=False)
+
+    rng = np.random.default_rng(240)
+    triangles = rng.normal(size=(150, 3, 6))[:, :, ::2]
+    triangles[0] = 0.0
+    triangles[-1] = triangles[1]
+    tree = triangle_tree(triangles)
+    lower, upper = triangles.min(axis=1), triangles.max(axis=1)
+    for point in [np.zeros(3), lower[1], upper[1], np.full(3, 10.0), *rng.normal(size=(8, 3))]:
+        expected = np.flatnonzero(((lower <= point) & (upper >= point)).all(axis=1))
+        np.testing.assert_array_equal(sorted(tree.intersection(np.tile(point, 2))), expected)
+
+
+@pytest.mark.parametrize("shape", [(0, 3, 3), (3, 3), (1, 3, 2)])
+def test_triangle_tree_rejects_empty_or_non_3d_input(shape):
+    pytest.importorskip("rtree")
+    with pytest.raises(ValueError, match="shape"):
+        triangle_tree(np.zeros(shape))
 
 
 def collect_batches(tree, boxes, budget=64):

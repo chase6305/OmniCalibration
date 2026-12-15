@@ -8,7 +8,7 @@ Unlike rebuilding per-query vertex trees, this keeps both indexes per mesh.
 import numpy as np
 from scipy.spatial import cKDTree
 
-from ._rtree import intersection_batches
+from ._rtree import intersection_batches, triangle_tree
 
 _PROJECTION_BATCH_PAIRS = 65536
 
@@ -19,9 +19,7 @@ class TriangleIndex:
         self.normals = np.asarray(mesh.face_normals)
         self.bounds = np.asarray(mesh.bounds)
         self.vertex_tree = cKDTree(np.asarray(mesh.vertices)[mesh.referenced_vertices])
-        from trimesh.triangles import bounds_tree
-
-        self.triangle_tree = bounds_tree(self.triangles)
+        self.triangle_tree = triangle_tree(self.triangles)
 
     def query(self, points, max_distance=None):
         from trimesh.triangles import closest_point
@@ -48,8 +46,9 @@ class TriangleIndex:
             if len(faces) == 0:
                 continue
             rows = np.repeat(np.arange(first, first + len(counts)), counts)
-            projected = closest_point(self.triangles[faces], points[rows])
-            squared = np.sum((projected - points[rows]) ** 2, axis=1)
+            observed = points[rows]
+            projected = closest_point(self.triangles[faces], observed)
+            squared = np.sum((projected - observed) ** 2, axis=1)
             # Reduce each group in linear time; exact ties choose the lowest
             # face ID independently of candidate order and batch boundaries.
             batch_counts = counts[counts > 0]

@@ -32,6 +32,30 @@ import operator
 import numpy as np
 
 
+def triangle_tree(triangles):
+    """Build a private 3D index, with triangle positions as the face IDs."""
+    from rtree import core, index
+
+    triangles = np.asarray(triangles, dtype=np.float64)
+    if triangles.ndim != 3 or triangles.shape[1:] != (3, 3) or len(triangles) == 0:
+        raise ValueError("Expected nonempty 3D triangles with shape (N,3,3)")
+
+    # Rtree 1.3 and older libspatialindex builds lack array bulk loading.
+    # Only use the array constructor when Rtree has bound the native API.
+    native = getattr(core.rt, "Index_CreateWithArray", None)
+    if not getattr(native, "argtypes", None):
+        from trimesh.triangles import bounds_tree
+
+        return bounds_tree(triangles)
+
+    # ICP makes many small, local queries. Smaller nodes reduce the number
+    # of unrelated bounds examined, especially on high-resolution meshes.
+    properties = index.Property(dimension=3, index_capacity=32, leaf_capacity=32)
+    ids = np.arange(len(triangles), dtype=np.int64)
+    bounds = (ids, triangles.min(axis=1), triangles.max(axis=1))
+    return index.Index(bounds, properties=properties)
+
+
 def _pack_candidates(candidates):
     counts = np.fromiter(map(len, candidates), dtype=int, count=len(candidates))
     faces = np.concatenate([ids for ids in candidates if ids]) if counts.any() else []
