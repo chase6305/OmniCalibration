@@ -71,6 +71,59 @@ def test_native_projections_agree_exactly_with_rtree(native, scale):
     assert not cache._entries
 
 
+@pytest.mark.parametrize("backend", ["rtree", "native"])
+def test_improvements_preserve_row_order_link_ties_and_inclusive_limits(backend):
+    trimesh = pytest.importorskip("trimesh")
+    if backend == "native" and proximity._native is None:
+        pytest.skip("Optional C++ triangle accelerator is unavailable")
+    if backend == "rtree":
+        pytest.importorskip("rtree")
+    mesh = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 2, 2]],
+        faces=[[0, 1, 2]],
+        process=False,
+    )
+    index = TriangleIndex(mesh, backend=backend)
+    points = np.array([[0.25, 0.25, 0.125]] * 4 + [[1, 1, 0]] * 3 + [[0, 0, 0]])
+    # The last three nonzero distances are sqrt(1/2). Squaring this
+    # rounded distance would spuriously make the first link lose a tie.
+    edge = np.sqrt(0.5)
+    best = np.array([1, 0.125, 1, 1, edge, 1, 1, 1])
+    limits = np.array([0.125, 1, np.nextafter(0.125, 0), -1, 1, edge, 0.25, 0])
+    rows, closest, distances, ids = index.improvements(points, best, limits)
+    np.testing.assert_array_equal(rows, [0, 5, 7])
+    np.testing.assert_array_equal(closest, [[0.25, 0.25, 0], [0.5, 0.5, 0], [0, 0, 0]])
+    np.testing.assert_array_equal(distances, [0.125, edge, 0])
+    np.testing.assert_array_equal(ids, [0, 0, 0])
+    assert index.improvements(points, best * 0, limits) is None
+    assert index.improvements(points[:0], best[:0], limits[:0]) is None
+    with pytest.raises(ValueError, match="distance arrays"):
+        index.improvements(points, best[:1], limits)
+    with pytest.raises(ValueError, match="distance arrays"):
+        index.improvements(points[:, :2], best, limits)
+
+
+def test_native_compact_results_match_independent_dense_queries(native):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("rtree")
+    mesh = trimesh.creation.icosphere(subdivisions=2)
+    index = TriangleIndex(mesh)
+    rng = np.random.default_rng(19747)
+    points = rng.normal(size=(800, 6))[:, ::2]
+    best, limits = rng.uniform(0, 2, size=(800, 2)).T
+    best[::5] = np.inf
+    limits[::9] = -1
+    limits[::7] = np.inf
+    for array in (points, best, limits):
+        array.flags.writeable = False
+    expected = TriangleIndex(mesh, backend="rtree").query(points)
+    select = np.flatnonzero((expected[1] < best) & (expected[1] <= limits))
+    rows, *hits = index.improvements(points, best, limits)
+    np.testing.assert_array_equal(rows, select)
+    for actual, full in zip(hits, expected, strict=True):
+        np.testing.assert_array_equal(actual, full[select])
+
+
 def test_exact_ties_across_leaves_and_empty_rows(native):
     trimesh = pytest.importorskip("trimesh")
     # Duplicate faces in opposite winding order, plus collapsed triangles.
@@ -121,6 +174,9 @@ def test_native_rejects_malformed_buffers_before_traversal(native):
     for p, b in [(points[:1], limits), (points, points), (points.astype(np.int64), limits)]:
         with pytest.raises(ValueError):
             native.project(tree, p, b, 1e-13)
+    for best in (limits[:1], points, limits.astype(np.float32)):
+        with pytest.raises(ValueError):
+            native.project(tree, points, limits, 1e-13, best)
 
 
 @pytest.mark.parametrize("backend", ["rtree", "native"])

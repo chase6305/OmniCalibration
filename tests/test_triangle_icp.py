@@ -45,15 +45,16 @@ def test_previous_points_shrink_search_but_do_not_fix_the_winning_link(monkeypat
     np.testing.assert_array_equal(first[0].rows, [0])
     limits = []
     index = surfaces[1]._triangle_index
-    query = index.query
+    improvements = index.improvements
 
-    def record(points, max_distance, **kwargs):
-        limits.extend(max_distance)
-        return query(points, max_distance, **kwargs)
+    def record(points, best, radii, **kwargs):
+        limits.append(radii.copy())
+        return improvements(points, best, radii, **kwargs)
 
-    monkeypatch.setattr(index, "query", record)
+    monkeypatch.setattr(index, "improvements", record)
     _assert_same_matches(match(0.0, first), first)
-    assert len(limits) == 1 and 0.0625 <= limits[0] < 0.25
+    assert len(limits) == 1 and 0.0625 <= limits[0][0] < 0.25
+    np.testing.assert_array_equal(limits[0][1:], [0.25, 0.25])
 
     # The two plates are now equidistant from row 0. Original surface order
     # wins. Rows exactly at the gate stay out, even if they were unmatched.

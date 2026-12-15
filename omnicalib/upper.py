@@ -15,7 +15,7 @@ from scipy.spatial import cKDTree
 from .geometry import inverse, se3_exp, se3_log, transform_points, validate_transform
 from .observability import Diagnostics, analyze, jacobian
 from .parameters import UpperParameters
-from .proximity import CandidateCache, TriangleIndex
+from .proximity import CandidateCache, TriangleIndex, box_distances
 from .residuals import residual_profile
 
 DEFAULT_ROTATION_SIGMA = np.deg2rad(0.1)
@@ -349,11 +349,6 @@ class _UpperObjective:
         return self._cached_residual.copy()
 
 
-def _box_distances(bounds, local):
-    delta = np.maximum(np.maximum(bounds[0] - local, local - bounds[1]), 0.0)
-    return np.sqrt(_sum_xyz(delta * delta))
-
-
 def _match_triangles(
     surfaces,
     transforms,
@@ -388,7 +383,7 @@ def _match_triangles(
         for surface in surfaces:
             if surface.link in anchor_links:
                 local = transform_points(inverse(transforms[surface.link]), observed)
-                eligible |= _box_distances(surface.mesh.bounds, local) < distance
+                eligible |= box_distances(surface.mesh.bounds, local) < distance
         best_distance[~eligible] = 0.0
 
     def search(radii, candidate_cache=None):
@@ -397,26 +392,15 @@ def _match_triangles(
                 surface._triangle_index = TriangleIndex(surface.mesh)
             index = surface._triangle_index
             local = transform_points(inverse(transforms[surface.link]), observed)
-            lower = _box_distances(index.bounds, local)
-            candidate = np.flatnonzero((lower < best_distance) & (lower <= radii))
-            if not len(candidate):
+            hits = index.improvements(local, best_distance, radii, cache=candidate_cache)
+            if hits is None:
                 continue
-            closest, distances, triangle = index.query(
-                local[candidate],
-                np.minimum(best_distance[candidate], radii[candidate]),
-                cache=candidate_cache,
-            )
-            # A bounded query may return a farther triangle. Only actual
-            # improvements inside the search radius can certify a match.
-            better = (distances < best_distance[candidate]) & (distances <= radii[candidate])
-            rows = candidate[better]
-            if not len(rows):
-                continue
-            best_surface[rows], best_distance[rows] = i, distances[better]
-            best_points[rows] = closest[better]
-            best_normals[rows] = index.normals[triangle[better]]
+            rows, closest, distances, triangle = hits
+            best_surface[rows], best_distance[rows] = i, distances
+            best_points[rows] = closest
+            best_normals[rows] = index.normals[triangle]
             if directions is not None:
-                directions[rows] = local[rows] - best_points[rows]
+                directions[rows] = local[rows] - closest
 
     search(limits, cache)
     # A numerically optimistic bound must never drop an observation. Unmatched

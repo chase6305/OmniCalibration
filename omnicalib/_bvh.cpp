@@ -64,6 +64,12 @@ struct Box {
         return lo.x <= b.hi.x && lo.y <= b.hi.y && lo.z <= b.hi.z &&
                hi.x >= b.lo.x && hi.y >= b.lo.y && hi.z >= b.lo.z;
     }
+    double distance(Point p) const {
+        const Point delta{std::max({lo.x - p.x, p.x - hi.x, 0.0}),
+                          std::max({lo.y - p.y, p.y - hi.y, 0.0}),
+                          std::max({lo.z - p.z, p.z - hi.z, 0.0})};
+        return std::sqrt(delta.squared_norm());
+    }
     Point center() const { return lo * 0.5 + hi * 0.5; }
 };
 
@@ -299,25 +305,29 @@ PyObject* build(PyObject*, PyObject* data) {
 }
 
 PyObject* project(PyObject*, PyObject* args) {
-    PyObject *capsule, *positions, *limits;
+    PyObject *capsule, *positions, *limits, *best_distances = nullptr;
     double tol;
-    if (!PyArg_ParseTuple(args, "OOOd:project", &capsule, &positions, &limits, &tol)) return nullptr;
+    if (!PyArg_ParseTuple(args, "OOOd|O:project", &capsule, &positions, &limits, &tol,
+                          &best_distances)) return nullptr;
     const auto* tree = static_cast<Tree*>(PyCapsule_GetPointer(capsule, capsule_name));
     if (!tree) return nullptr;
-    Array points, radii;
-    if (!points.acquire(positions, {3}) || !radii.acquire(limits, {})) return nullptr;
+    Array points, radii, current;
+    if (!points.acquire(positions, {3}) || !radii.acquire(limits, {}) ||
+        (best_distances && !current.acquire(best_distances, {}))) return nullptr;
     const Py_ssize_t n = points.size();
-    if (n != radii.size()) {
+    if (n != radii.size() || (best_distances && n != current.size())) {
         PyErr_SetString(PyExc_ValueError, "Expected one limit per point");
         return nullptr;
     }
-    // Return three independent writable buffers. Their sizes are bounded by
-    // the size of the input points, even when every face intersects every row.
-    PyObject* result = PyTuple_New(3);
+    // Ordinary queries return one result per input. ICP passes the best
+    // distance so far and gets only improvements, plus their original rows.
+    constexpr Py_ssize_t widths[] = {sizeof(Point), sizeof(double), sizeof(Index), sizeof(Index)};
+    const int fields = best_distances ? 4 : 3;
+    PyObject* result = PyTuple_New(fields);
     if (!result) return nullptr;
-    char* outputs[3];
-    for (int j = 0; j < 3; ++j) {
-        PyObject* buffer = PyByteArray_FromStringAndSize(nullptr, n * (j == 0 ? 24 : 8));
+    char* outputs[4];
+    for (int j = 0; j < fields; ++j) {
+        PyObject* buffer = PyByteArray_FromStringAndSize(nullptr, n * widths[j]);
         if (!buffer) {
             Py_DECREF(result);
             return nullptr;
@@ -326,16 +336,33 @@ PyObject* project(PyObject*, PyObject* args) {
         PyTuple_SET_ITEM(result, j, buffer);
     }
     bool valid = true;
+    Py_ssize_t count = 0;
     Py_BEGIN_ALLOW_THREADS
-    for (Py_ssize_t i = 0; i < n; ++i) {
-        const Hit hit = tree->project(points.read<Point>(i), radii.read<double>(i), tol);
+    for (Index i = 0; i < n; ++i) {
+        const Point p = points.read<Point>(i);
+        const double limit = radii.read<double>(i);
+        double best = std::numeric_limits<double>::infinity();
+        if (best_distances) {
+            best = current.read<double>(i);
+            const double lower = tree->nodes.front().bounds.distance(p);
+            if (!(lower < best && lower <= limit)) continue;
+        }
+        const Hit hit = tree->project(p, std::min(limit, best), tol);
         if (std::isnan(hit.squared)) {
             valid = false;
             break;
         }
-        std::memcpy(outputs[0] + i * sizeof(Point), &hit.point, sizeof(Point));
-        std::memcpy(outputs[1] + i * sizeof(double), &hit.squared, sizeof(double));
-        std::memcpy(outputs[2] + i * sizeof(Index), &hit.id, sizeof(Index));
+        if (best_distances) {
+            // A box hit can lie outside the requested radius. Compare
+            // distances after sqrt so ties round exactly as in NumPy.
+            const double distance = std::sqrt(hit.squared);
+            if (!(distance < best && distance <= limit)) continue;
+            std::memcpy(outputs[3] + count * sizeof(Index), &i, sizeof(Index));
+        }
+        std::memcpy(outputs[0] + count * sizeof(Point), &hit.point, sizeof(Point));
+        std::memcpy(outputs[1] + count * sizeof(double), &hit.squared, sizeof(double));
+        std::memcpy(outputs[2] + count * sizeof(Index), &hit.id, sizeof(Index));
+        ++count;
     }
     Py_END_ALLOW_THREADS
     if (!valid) {
@@ -343,12 +370,22 @@ PyObject* project(PyObject*, PyObject* args) {
         PyErr_SetString(PyExc_ValueError, "Undefined triangle projection");
         return nullptr;
     }
+    if (count < n) {
+        for (int j = 0; j < fields; ++j) {
+            if (PyByteArray_Resize(PyTuple_GET_ITEM(result, j), count * widths[j]) < 0) {
+                Py_DECREF(result);
+                return nullptr;
+            }
+        }
+    }
     return result;
 }
 
 PyMethodDef methods[] = {
     {"build", build, METH_O, "Index a contiguous (N,3,3) array of static triangles."},
-    {"project", project, METH_VARARGS, "Return nearest points, squared distances and face IDs."},
+    {"project", project, METH_VARARGS,
+     "Return points, squared distances and face IDs. With current distances, compact "
+     "improvements and append their source row IDs."},
     {nullptr, nullptr, 0, nullptr}
 };
 PyModuleDef module = {

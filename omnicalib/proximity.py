@@ -51,6 +51,23 @@ def triangle_backend():
     }
 
 
+def box_distances(bounds, points):
+    """Euclidean lower bounds on distances to a link's surface."""
+    delta = np.maximum(np.maximum(bounds[0] - points, points - bounds[1]), 0.0)
+    squared = delta * delta
+    return np.sqrt(squared[:, 0] + squared[:, 1] + squared[:, 2])
+
+
+def _native_arrays(closest, squared, ids):
+    distances = np.frombuffer(squared, dtype=np.float64)
+    np.sqrt(distances, out=distances)
+    return (
+        np.frombuffer(closest, dtype=np.float64).reshape(-1, 3),
+        distances,
+        np.frombuffer(ids, dtype=np.int64).astype(int, copy=False),
+    )
+
+
 def _projection_triangles(mesh):
     triangles = np.ascontiguousarray(mesh.triangles, dtype=np.float64)
     if triangles.ndim != 3 or triangles.shape[1:] != (3, 3) or not len(triangles):
@@ -163,6 +180,44 @@ class TriangleIndex:
             )
             self.triangle_tree = triangle_tree(self.triangles)
 
+    def improvements(self, points, best, limits, *, cache=None):
+        """Find rows strictly improving on earlier links within inclusive search limits.
+
+        ICP supplies link-local coordinates and one distance of each kind per
+        observation. Negative search limits skip resolved rows during retries.
+        """
+        points = np.ascontiguousarray(points, dtype=float)
+        best = np.ascontiguousarray(best, dtype=float)
+        limits = np.ascontiguousarray(limits, dtype=float)
+        n = len(points)
+        if points.shape != (n, 3) or best.shape != (n,) or limits.shape != (n,):
+            raise ValueError("Expected (N,3) points and two length-N distance arrays")
+        if self.backend == "native":
+            from trimesh.constants import tol
+
+            # Filter against the root box and project without materializing
+            # candidate coordinates, distance limits or masks in Python.
+            closest, squared, ids, rows = _native.project(
+                self.triangle_tree, points, limits, tol.zero, best
+            )
+            if not rows:
+                return None
+            return np.frombuffer(rows, dtype=np.int64), *_native_arrays(closest, squared, ids)
+
+        lower = box_distances(self.bounds, points)
+        candidate = np.flatnonzero((lower < best) & (lower <= limits))
+        if not len(candidate):
+            return None
+        closest, distances, ids = self.query(
+            points[candidate], np.minimum(best[candidate], limits[candidate]), cache=cache
+        )
+        # Box overlap alone does not guarantee a projection within the radius.
+        better = (distances < best[candidate]) & (distances <= limits[candidate])
+        rows = candidate[better]
+        if not len(rows):
+            return None
+        return rows, closest[better], distances[better], ids[better]
+
     def query(self, points, max_distance=None, *, cache=None):
         points = np.asarray(points, dtype=float)
         if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
@@ -187,13 +242,7 @@ class TriangleIndex:
                 np.ascontiguousarray(limits),
                 tol.zero,
             )
-            distances = np.frombuffer(squared, dtype=np.float64)
-            np.sqrt(distances, out=distances)
-            return (
-                np.frombuffer(closest, dtype=np.float64).reshape(-1, 3),
-                distances,
-                np.frombuffer(ids, dtype=np.int64).astype(int, copy=False),
-            )
+            return _native_arrays(closest, squared, ids)
 
         if limits is None:
             radii = self.vertex_tree.query(points)[0]
