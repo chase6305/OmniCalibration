@@ -27,9 +27,7 @@ class Joint:
 
 
 def _rotation_screw(axis, origin):
-    """Spatial twist [origin cross axis, axis] for one revolute joint."""
-    # FK evaluates one vector pair at a time. Avoid the broadcasting and
-    # concatenation overhead of a general array cross product in this loop.
+    """Spatial twist [origin cross axis, axis] for one pose or columns of poses."""
     x, y, z = origin
     wx, wy, wz = axis
     return np.array([y * wz - z * wy, z * wx - x * wz, x * wy - y * wx, wx, wy, wz])
@@ -285,7 +283,7 @@ class SelectedRobot:
         return self.robot.calibration_independent_links(self.active_names)
 
 
-def _batch_fk(robot, links):
+def _batch_fk(robot, links=None, *, fixed_positions=None):
     """Prepare repeated FK on built-in double precision trees only."""
     model = robot.robot if type(robot) is SelectedRobot else robot
     if type(model) is not Robot or not robot.active_names:
@@ -298,19 +296,29 @@ def _batch_fk(robot, links):
         if j.kind != "fixed"
     ):
         return None
-    return _BatchFK(robot._for_links(links))
+    return _BatchFK(robot if links is None else robot._for_links(links), fixed_positions)
 
 
 class _BatchFK:
     """Compute all joint motions in one batch, then follow the tree in FK order."""
 
-    def __init__(self, robot):
+    def __init__(self, robot, fixed_positions):
+        self.width = len(robot.active_names)
         self.columns = None
+        selected = None
         if type(robot) is SelectedRobot:
-            self.columns = np.fromiter(robot._columns, dtype=int)
-            state = robot._full_positions(np.zeros(len(self.columns)), None)
+            selected = robot._columns
+            self.columns = np.fromiter(selected, dtype=int)
+            zeros = np.zeros(self.width)
+            self.fixed = np.column_stack(
+                [
+                    robot.robot._positions(robot._full_positions(zeros, fixed))
+                    for fixed in fixed_positions or [None]
+                ]
+            )
             robot = robot.robot
-            self.fixed = robot._positions(state)
+        elif fixed_positions:
+            raise ValueError("Per-frame uncalibrated states require a selected-joint model")
         self.root = robot.root
         moving = [j for j in robot._ordered if j.kind != "fixed"]
         moving.sort(key=lambda j: j.kind == "prismatic")
@@ -322,14 +330,20 @@ class _BatchFK:
         self.gains = np.array([g for _, g, _ in drivers])[:, None]
         self.biases = np.array([b for _, _, b in drivers])[:, None]
         slots = {j.name: i for i, j in enumerate(moving)}
-        self.steps = [(j, slots.get(j.name)) for j in robot._ordered]
+        self.steps = []
+        for joint in robot._ordered:
+            source, gain, _ = robot._drivers[joint.name]
+            column = source if selected is None else selected.get(source)
+            self.steps.append((joint, slots.get(joint.name), column, gain))
 
-    def __call__(self, q):
+    def __call__(self, q, *, with_jacobians=False):
+        if q.shape != (len(q), self.width) or not np.isfinite(q).all():
+            raise ValueError("Expected a finite joint vector for each pose")
         count = len(q)
         positions = q.T
         if self.columns is not None:
             positions = np.empty((len(self.fixed), count))
-            positions[:] = self.fixed[:, None]
+            positions[:] = self.fixed
             positions[self.columns] = q.T
         poses = {self.root: np.broadcast_to(np.eye(4), (count, 4, 4))}
         moving = len(self.indices)
@@ -345,7 +359,29 @@ class _BatchFK:
             if n < moving:
                 motions[n:, :, :3, :3] = np.eye(3)
                 motions[n:, :, :3, 3] = delta[n:]
-        for joint, slot in self.steps:
+        if with_jacobians:
+            # Match the per-frame memory order of Robot._forward. The BLAS
+            # results of multiplying these matrices feed the ICP stop tests.
+            root = (
+                np.zeros((count, 6, self.width))
+                if self.columns is None
+                else np.zeros((count, self.width, 6)).transpose(0, 2, 1)
+            )
+            screws = {self.root: root}
+        for joint, slot, column, gain in self.steps:
             before = poses[joint.parent] @ joint.origin
             poses[joint.child] = before if slot is None else before @ motions[slot]
-        return poses
+            if with_jacobians:
+                parent = screws[joint.parent]
+                if column is None or gain == 0.0:
+                    screws[joint.child] = parent
+                    continue
+                jac = parent.copy(order="K")
+                axis = before[:, :3, :3] @ joint.axis
+                if joint.kind == "prismatic":
+                    jac[:, :3, column] += axis if gain == 1.0 else gain * axis
+                else:
+                    screw = _rotation_screw(axis.T, before[:, :3, 3].T).T
+                    jac[:, :, column] += screw if gain == 1.0 else gain * screw
+                screws[joint.child] = jac
+        return (poses, screws) if with_jacobians else poses

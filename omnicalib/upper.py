@@ -20,6 +20,7 @@ from .geometry import (
     transform_points,
     validate_transform,
 )
+from .kinematics import _batch_fk
 from .observability import Diagnostics, analyze, jacobian
 from .parameters import UpperParameters
 from .proximity import CandidateCache, TriangleIndex, box_distances
@@ -27,6 +28,7 @@ from .residuals import residual_profile
 
 DEFAULT_ROTATION_SIGMA = np.deg2rad(0.1)
 _CANDIDATE_CACHE_BYTES = 8 * 1024**2
+_KINEMATICS_CACHE_BYTES = 8 * 1024**2
 
 
 def _sqrt_robust_weights(residual, loss, scale):
@@ -106,6 +108,34 @@ def _frame_fk(robot, frame, offsets, with_jacobian=False):
             raise ValueError("Per-frame uncalibrated states require a selected-joint model")
         return function(frame.q + offsets, fixed_positions=frame.fixed_positions)
     return function(frame.q + offsets)
+
+
+class _FrameKinematics:
+    """Share one set of link poses and screws across consecutive ICP phases."""
+
+    def __init__(self, robot, frames):
+        self.robot, self.frames = robot, frames
+        self.batch = None
+        self.offsets = None
+        # Fall back to streaming when retaining every frame would be costly.
+        width = len(robot.active_names)
+        records = len(frames) * (len(getattr(robot, "joints", ())) + 1)
+        matrix_bytes = records * (16 + 6 * width) * np.dtype(float).itemsize
+        if len(frames) >= 2 and matrix_bytes <= _KINEMATICS_CACHE_BYTES:
+            fixed = [frame.fixed_positions for frame in frames]
+            self.batch = _batch_fk(robot, fixed_positions=fixed if any(fixed) else None)
+        if self.batch is not None:
+            self.q = np.stack([frame.q for frame in frames])
+
+    def __call__(self, offsets, with_jacobian=False):
+        if self.batch is None:
+            return (_frame_fk(self.robot, f, offsets, with_jacobian) for f in self.frames)
+        if self.offsets is None or not np.array_equal(self.offsets, offsets):
+            transforms, screws = self.batch(self.q + offsets, with_jacobians=True)
+            self.poses = [{k: t[i] for k, t in transforms.items()} for i in range(len(self.q))]
+            self.screws = [{k: s[i] for k, s in screws.items()} for i in range(len(self.q))]
+            self.offsets = offsets.copy()
+        return zip(self.poses, self.screws, strict=True) if with_jacobian else self.poses
 
 
 @dataclass
@@ -213,15 +243,17 @@ class _UpperObjective:
         point_noise_model="isotropic",
         axial_floor_fraction=0.25,
         axial_range_power=0.0,
+        kinematics=None,
     ):
-        self.robot, self.matches, self.nominal = robot, matches, nominal
+        self.matches, self.nominal = matches, nominal
         self.sigma, self.estimate_camera = sigma, estimate_camera
         self.n = len(robot.active_names)
         self.layout = UpperParameters(self.n, estimate_camera, estimate_depth_scale)
         self._cached_x = None
         self._whiteners = None
+        self._kinematics = kinematics or _FrameKinematics(robot, [f for f, _ in matches])
         self._frame_counts = [sum(len(g.observed) for g in groups) for _, groups in matches]
-        self._blocks = [(frame, list(_camera_batches(groups))) for frame, groups in matches]
+        self._blocks = [list(_camera_batches(groups)) for _, groups in matches]
         self._independent = (
             robot.calibration_independent_links()
             if hasattr(robot, "calibration_independent_links")
@@ -240,8 +272,8 @@ class _UpperObjective:
 
             camera = self.nominal @ se3_exp(self.layout.camera_correction(x))
             factors = []
-            for frame, groups in self.matches:
-                transforms = _frame_fk(self.robot, frame, x[: self.n])
+            poses = self._kinematics(x[: self.n])
+            for (_, groups), transforms in zip(self.matches, poses, strict=True):
                 for group in groups:
                     normals = group.local_normals @ transforms[group.link][:3, :3].T
                     factors.append(
@@ -302,8 +334,8 @@ class _UpperObjective:
         errors = np.empty(total)
         jacobian = np.empty((total, self.layout.size))
         start = 0
-        for frame, batches in self._blocks:
-            transforms, screws = _frame_fk(self.robot, frame, x[: self.n], with_jacobian=True)
+        states = self._kinematics(x[: self.n], with_jacobian=True)
+        for batches, (transforms, screws) in zip(self._blocks, states, strict=True):
             for points, groups in batches:
                 rows = slice(start, start + len(points))
                 start = rows.stop
@@ -460,9 +492,11 @@ def _match_frame(
     previous=(),
     anchor_links=None,
     cache=None,
+    transforms=None,
 ):
     """Match in link-local coordinates so full meshes stay static and indexed."""
-    transforms = _frame_fk(robot, frame, offsets)
+    if transforms is None:
+        transforms = _frame_fk(robot, frame, offsets)
     observed = transform_points(camera, frame.points_camera * depth_scale)
     if matching == "sampled":
         count = len(observed)
@@ -904,6 +938,7 @@ def calibrate_upper(
     # Keep only the latest groups for each frame in this solve. Camera
     # retries and local continuations start with their own search state.
     previous = [() for _ in frames]
+    kinematics = _FrameKinematics(robot, frames)
     caches = [
         CandidateCache(_CANDIDATE_CACHE_BYTES // len(frames)) if matching == "triangle" else None
         for _ in frames
@@ -912,7 +947,8 @@ def calibrate_upper(
     def match_frames(parameters, distance, active_trim, anchor_links=None):
         camera = chest_nominal @ se3_exp(correction(parameters))
         matches = []
-        for i, frame in enumerate(frames):
+        poses = kinematics(parameters[:n])
+        for i, (frame, transforms) in enumerate(zip(frames, poses, strict=True)):
             groups = _match_frame(
                 robot,
                 surfaces,
@@ -928,6 +964,7 @@ def calibrate_upper(
                 previous=previous[i],
                 anchor_links=anchor_links,
                 cache=caches[i] if anchor_links is None and previous[i] else None,
+                transforms=transforms,
             )
             if matching == "triangle":
                 previous[i] = groups
@@ -975,6 +1012,7 @@ def calibrate_upper(
             robot,
             matches,
             chest_nominal,
+            kinematics=kinematics,
             sigma=sigma,
             estimate_camera=estimate_camera,
             encoder_sigma_rad=encoder_sigma_rad,
@@ -1058,6 +1096,7 @@ def calibrate_upper(
         robot,
         matches,
         chest_nominal,
+        kinematics=kinematics,
         sigma=sigma,
         estimate_camera=estimate_camera,
         encoder_sigma_rad=encoder_sigma_rad,

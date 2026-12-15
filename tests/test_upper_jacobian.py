@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from omnicalib import upper
 from omnicalib.observability import jacobian
 from omnicalib.synthetic import upper_problem
 from omnicalib.upper import _cross_rows, _MatchGroup, _UpperObjective
@@ -10,6 +11,28 @@ def test_equal_length_cross_products_match_numpy():
     rng = np.random.default_rng(702)
     a, b = rng.normal(size=(2, 25, 6))[:, :, ::2]
     np.testing.assert_array_equal(_cross_rows(a, b), np.cross(a, b))
+
+
+def test_frame_cache_reuses_only_matching_offsets_and_streams_above_budget(monkeypatch):
+    robot, _, frames, _, _, _ = upper_problem()
+    batch = upper._FrameKinematics(robot, frames)
+    offsets = np.zeros(len(robot.active_names))
+    first = batch(offsets)
+    assert batch(offsets.copy()) is first
+    # A solver may overwrite its own parameter vector between requests.
+    offsets[0] = 0.32
+    updated = list(batch(offsets, with_jacobian=True))
+    assert not np.array_equal(first[0]["left_0"], updated[0][0]["left_0"])
+
+    monkeypatch.setattr(upper, "_KINEMATICS_CACHE_BYTES", 0)
+    streamed = upper._FrameKinematics(robot, frames)
+    assert streamed.batch is None
+    expected = streamed(offsets, with_jacobian=True)
+    for actual, reference in zip(updated, expected, strict=True):
+        for got, want in zip(actual, reference, strict=True):
+            assert got.keys() == want.keys()
+            for link in got:
+                np.testing.assert_array_equal(got[link], want[link])
 
 
 @pytest.mark.parametrize("estimate_camera", [True, False])

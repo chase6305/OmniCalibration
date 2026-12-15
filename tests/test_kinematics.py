@@ -106,13 +106,33 @@ def test_batch_fk_keeps_selected_order_fixed_states_and_off_path_mimic_sources()
     rng = np.random.default_rng(708)
     for robot in (model, selected):
         states = rng.normal(size=(7, len(robot.active_names)))[:, ::-1]
+        fixed = None if robot is model else [None, {"bend": 0.2}, {"bend": -0.7}] + [None] * 4
         for links in (["base"], ["arm"], ["rest", "tool"]):
-            batch = _batch_fk(robot, links)(states)
+            forward = _batch_fk(robot, links, fixed_positions=fixed)
+            batch = forward(states)
+            poses, screws = forward(states, with_jacobians=True)
             assert "unused" not in batch
             for i, q in enumerate(states):
-                expected = robot.fk(q)
+                if fixed is None:
+                    expected, jac = robot.fk_with_jacobian(q)
+                else:
+                    expected, jac = robot.fk_with_jacobian(q, fixed[i])
                 for link, matrices in batch.items():
                     np.testing.assert_array_equal(matrices[i], expected[link])
+                    np.testing.assert_array_equal(poses[link][i], expected[link])
+                    np.testing.assert_array_equal(screws[link][i], jac[link])
+                    assert screws[link][i].strides == jac[link].strides
+
+
+def test_batch_fk_preserves_per_frame_position_checks():
+    model = Robot("base", [Joint("motor", "base", "arm", pose(), np.array([0, 0, 1]))])
+    fixed = [None, {"motor": 0.2}]
+    with pytest.raises(ValueError, match="selected-joint model"):
+        _batch_fk(model, fixed_positions=fixed)
+    with pytest.raises(ValueError, match="uncalibrated"):
+        _batch_fk(model.select(["motor"]), fixed_positions=fixed)
+    with pytest.raises(ValueError, match="finite joint vector"):
+        _batch_fk(model)(np.array([[0.2], [np.nan]]))
 
 
 def test_urdf_origin_axis_and_mimic(tmp_path):
