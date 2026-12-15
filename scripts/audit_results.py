@@ -2,6 +2,8 @@
 """Check provenance, artifact consistency, and acceptance invariants of a batch."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +27,33 @@ def _require(condition, message):
     """The audit must run even when Python strips assert statements with -O."""
     if not condition:
         raise AssertionError(message)
+
+
+def _json_digest(value):
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _trial_digest(row, asset_root):
+    """Preserve relative paths and content hashes across asset relocations."""
+
+    def relative(filename):
+        path = Path(filename).relative_to(asset_root)
+        if ".." in path.parts:
+            raise ValueError(f"Asset path leaves its recorded root: {filename}")
+        return path.as_posix()
+
+    record = row.copy()
+    record.pop("source_sha256")
+    result = row["result"].copy()
+    record["result"] = result
+    result.pop("elapsed_s", None)
+    result.pop("render_seconds", None)
+    result["urdf"] = relative(result["urdf"])
+    result["mesh_sources"] = [
+        {**mesh, "path": relative(mesh["path"])} for mesh in result["mesh_sources"]
+    ]
+    return _json_digest(record)
 
 
 def audit_continuations(value, budget):
@@ -55,7 +84,18 @@ def main():
     parser.add_argument("--allow-incomplete", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--asset-root", type=Path, help="relocate the original single asset root")
+    parser.add_argument(
+        "--digest", action="store_true",
+        help="Include a reproducible SHA-256 of the complete batch with relative asset paths",
+    )
+    parser.add_argument(
+        "--expect-digest", metavar="SHA256",
+        help="Also require the complete batch to match a published result digest",
+    )
     args = parser.parse_args()
+    with_digest = args.digest or args.expect_digest is not None
+    if with_digest and args.allow_incomplete:
+        parser.error("A result digest requires a complete batch")
     manifest = read_json(args.directory / "manifest.json")
     fingerprint = manifest["source_sha256"]
     snapshot = args.directory / "source_snapshots" / fingerprint
@@ -73,6 +113,7 @@ def main():
         "Duplicate case or seed in benchmark manifest",
     )
     seen, asset_hashes, exceptional, rejected, inaccurate = set(), {}, [], [], []
+    digests = []
     completed = accepted = 0
     for path in sorted((args.directory / "runs").glob("*.json")):
         row = read_json(path)
@@ -86,6 +127,8 @@ def main():
             exceptional.append({"case": key[0], "seed": key[1], "error": row["error"]})
             continue
         r = row["result"]
+        if with_digest:
+            digests.append(_trial_digest(row, config["asset_root"]))
         options = row["settings"].get("solver_options", {})
         continuation_budget = options.get("continuation_iterations")
         if continuation_budget is None:
@@ -164,6 +207,8 @@ def main():
     missing = sorted(expected - seen)
     if not args.allow_incomplete:
         _require(not missing, f"Missing {len(missing)} expected runs")
+    if with_digest:
+        _require(completed and not exceptional, "A result digest requires completed trials")
     original_roots = {Path(c["asset_root"]).resolve() for c in manifest["input_configs"].values()}
     if args.asset_root and len(original_roots) != 1:
         raise ValueError("A single --asset-root requires one original asset root")
@@ -197,8 +242,18 @@ def main():
             "whole-block acceptance decisions",
         ],
     }
+    if with_digest:
+        # Each record includes its case and seed. Sorting just the hashes
+        # keeps the result independent of shard, filename and execution order.
+        inputs = {k: manifest[k] for k in ("plan", "seeds", "environment")}
+        digest = _json_digest({**inputs, "trials": sorted(digests)})
+        if args.expect_digest is not None:
+            _require(digest == args.expect_digest.lower(), f"Result digest mismatch: got {digest}")
+        result["results_sha256"] = digest
     output = args.output or args.directory / "audit.json"
     write_json(output, result)
+    if with_digest:
+        print(f"Result SHA-256: {result['results_sha256']}")
     print(
         f"Audit passed: {len(seen)}/{len(expected)} records, {len(asset_hashes)} unchanged asset files; {output}"
     )
