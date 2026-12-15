@@ -4,6 +4,16 @@
 安装见首页；Marvin 资产单独提供，路径不同时给演示、标定和可视化命令添加 `--asset-root /path/to/assets`。
 所有示例均为合成验证，不能解释为实机标定精度。
 
+## 确认三角形搜索后端
+
+安装时如有 C++11 编译器和 Python 开发头文件，`--matching triangle` 会优先使用单线程原生索引。扩展缺失或与当前源码不匹配时，程序会使用 R 树。首页的锁定环境包含两条路径所需的 Python 依赖。
+
+```bash
+.venv/bin/python -c 'from omnicalib.proximity import triangle_backend; print(triangle_backend())'
+```
+
+输出中的 `name` 为 `native` 或 `rtree`。如需复核回退路径，在相应命令前加 `OMNICALIB_DISABLE_NATIVE=1`。编辑 `_bvh.cpp` 后需要重新安装才能使用新版原生索引。两条路径都可用于回放，渲染后端单独选择。详见[搜索和计时方法](ICP_SEARCH.md)。
+
 ## 选择机器人配置
 
 | 配置 | 待估计关节零偏 | 数据根坐标 | 相机条件 |

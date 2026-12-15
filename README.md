@@ -28,6 +28,12 @@ uv pip install --python .venv/bin/python -r requirements-lock.txt -e .
 Without `uv`, create a virtual environment with `python3.10 -m venv .venv` and
 install with `.venv/bin/python -m pip install -r requirements-lock.txt -e .`.
 
+Installation builds an optional single-threaded C++11 index for triangle
+matching when a compiler is available. The locked environment also supports
+the R-tree fallback. Set `OMNICALIB_DISABLE_NATIVE=1` before starting Python
+to select that path. See [exact ICP replay](docs/ICP_SEARCH.md) for backend
+checks, synthetic rendering and paired CPU measurements.
+
 ## Calibrate one or both arms
 
 The Marvin assets are supplied separately. Their default location is
@@ -78,6 +84,6 @@ remain standalone numerical examples.
 | [Dataset format](docs/DATA_FORMAT.md) | NPZ schema, units, coordinates, real-data requirements |
 | [Method and scope](docs/REPRODUCTION.md) | Paper mapping, assumptions, observability, missing components |
 | [Experiments](docs/EXPERIMENTS.md) | Frozen plans, results, audits, and historical comparisons |
-| [Exact ICP replay](docs/ICP_SEARCH.md) | Search bounds, cache limits, paired timings, and regression results |
+| [Exact ICP replay](docs/ICP_SEARCH.md) | Triangle search, rendering, memory limits and regression results |
 | [Continuation validation](docs/BUDGET_v032.md) | Budgets, fallback behavior, 64 synthetic trials |
 | [Development](docs/DEVELOPMENT.md) | Source map, provenance, [refactor checks](docs/READABILITY.md) |

@@ -4,8 +4,8 @@
 
 | 目的 | 计划 | 规模 | 结果目录（相对仓库） |
 |---|---|---:|---|
-| [精确 ICP 搜索回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 56 | `outputs/replay_20261215/candidate56` |
-| [单臂与双臂交替回放计时](results/icp_search.json) | `scripts/benchmark_replay.py` | 18 对 | `outputs/replay_20261215` |
+| [精确 ICP 搜索与渲染回归](ICP_SEARCH.md) | `configs/benchmark_throughput.json` | 56 | `outputs/refine_20261215/candidate56` |
+| [首轮 R 树版本交替回放计时](results/icp_search.json) | `scripts/benchmark_replay.py` | 18 对 | `outputs/replay_20261215` |
 | v0.3.2 预算与异常后续验证 | `configs/benchmark_budget_v032.json` | 64 | `outputs/budget_v032_complete` |
 | v0.3.1 续算独立验证 | `configs/benchmark_continuation_final_v031.json` | 28 | `outputs/continuation_final_complete` |
 | v0.3.1 历史未稳定案例成对对照 | `configs/benchmark_continuation_paired_v031.json` | 4 | `outputs/continuation_paired_complete` |
@@ -43,7 +43,9 @@ v0.3.2 的 64 次结果见 [预算验证](BUDGET_v032.md)，v0.3.1 的续算对�
 .venv/bin/python scripts/plot_benchmark.py outputs/merged
 ```
 
-`--resume` 用于相同源码、计划、种子批次、环境和输入的中断续跑。它保留已有失败记录；更改这些条件时使用新输出目录。续跑前检查配置与 URDF 哈希，并核对已有成功记录引用的网格；不先覆写旧 manifest。更改资产路径也使用独立批次。审计旧记录时可加 `audit_results.py --asset-root /relocated/Marvin`，按原始相对路径核对外部资产哈希。
+`--resume` 用于相同源码、搜索后端、计划、种子批次、环境和输入的中断续跑。续跑和合并都检查原生二进制的 SHA-256。重新编译后若摘要改变，请使用新输出目录。续跑保留已有失败记录，并在改写 manifest 前核对配置、URDF 和已有成功记录引用的网格。资产路径变化时也使用独立批次。审计旧记录时可加 `audit_results.py --asset-root /relocated/Marvin`，按原始相对路径核对外部资产哈希。
+
+同一进程反复渲染相同场景时，可向 `benchmark.py` 传入 `--render-cache-mib 128`。默认值为 0，关闭缓存。此预算只覆盖保留的无噪声深度、标签和法向量数组，网格、渲染器和求解器还需额外内存。各案例分别生成噪声、选择观测并拟合。缓存随进程退出而释放，续跑可调整容量。做渲染性能对照时请使用[独立的无缓存测量脚本](../scripts/benchmark_render.py)。
 
 合并器拒绝不同数值源码、计划、配置或 URDF。审计器核对严格 JSON、唯一键、冻结源码与配置、引用的资产、参数布局、物理单位协方差、残差汇总、终止状态与整组接受条件。审计通过表示记录内部一致，不证明实机精度。
 

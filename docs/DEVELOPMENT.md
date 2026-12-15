@@ -13,7 +13,7 @@ for display. Coordinates and dataset requirements are defined in the
 | Robot assets | [`omnicalib/assets.py`](../omnicalib/assets.py) | Read URDF/meshes, generate synthetic observations, fit saved datasets, produce proposals |
 | Dataset I/O | [`omnicalib/dataset.py`](../omnicalib/dataset.py) | Validate and serialize named-joint NPZ observations; keep truth optional |
 | Upper-body fit | [`omnicalib/upper.py`](../omnicalib/upper.py) | Refresh associations, optimize offsets/extrinsics, continue or retry candidates |
-| Triangle search | [`omnicalib/proximity.py`](../omnicalib/proximity.py), [`omnicalib/_rtree.py`](../omnicalib/_rtree.py) | Bound searches, reuse candidates, project points and break face ties |
+| Triangle search | [`proximity.py`](../omnicalib/proximity.py), [`_bvh.cpp`](../omnicalib/_bvh.cpp), [`_rtree.py`](../omnicalib/_rtree.py) | Bound searches, project points and break ties consistently across backends |
 | Parameter layout | [`omnicalib/parameters.py`](../omnicalib/parameters.py) | Joint/camera/scale slices, bounds, and convergence tolerances |
 | Diagnostics | [`omnicalib/observability.py`](../omnicalib/observability.py) | Local rank, conditioning, physical-unit covariance, and uncertainty limits |
 | Depth and noise | [`omnicalib/render.py`](../omnicalib/render.py), [`omnicalib/noise.py`](../omnicalib/noise.py) | Synthetic first-hit depth and conditional covariance models |
@@ -37,10 +37,11 @@ visible together. Three helpers contain distinct phases:
   measured residuals, convergence, and diagnostics. It does not read truth.
 
 `_UpperObjective` freezes associations and covariance during each inner solve.
+It groups camera work in frame order and leaves single-row products separate.
 `_match_triangles` uses the previous projection to bound a fresh search at
-the current pose. Frame-local candidate caches live for one solve. See
-[exact ICP replay](ICP_SEARCH.md) for the matching invariants, memory limits
-and comparisons against a full search.
+the current pose. The native hierarchy tightens vertex bounds while traversing
+each link. The R-tree path can retain candidate lists for one solve. See
+[exact ICP replay](ICP_SEARCH.md) for matching invariants and measurements.
 
 `_valid_candidate` applies the same acceptance predicate to continuation and
 retry candidates. The final correction proposal additionally records reasons
@@ -60,7 +61,7 @@ installing it as described in the [README](../README.md), run:
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
   .venv/bin/python -m pytest -q
-.venv/bin/ruff check omnicalib scripts tests
+.venv/bin/ruff check omnicalib scripts tests setup.py
 bash -n scripts/reproduce.sh
 ```
 
@@ -74,17 +75,34 @@ bash scripts/reproduce.sh
 ```
 
 It checks synthetic recovery for both single arms and the dual arm, exact NPZ
-replay, standalone arms, retained rank deficiency, and a consistent numerical
-source fingerprint throughout the run. Output goes to `outputs/`, which is
-excluded from Git.
+replay, standalone arms, retained rank deficiency, the numerical source and
+the selected search backend. Output goes to `outputs/`, which is excluded
+from Git.
+
+The [optional extension](../setup.py) uses the CPython buffer API. Reinstall
+after editing `_bvh.cpp`. The loader checks the compiled source digest and
+the local package path before selecting it. Run the focused comparison with
+the locked simulation dependencies.
+
+```bash
+uv pip install --python .venv/bin/python --reinstall-package omnicalib-reproduction -e .
+.venv/bin/python -c 'from omnicalib.proximity import triangle_backend; print(triangle_backend())'
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+.venv/bin/python -m pytest -q tests/test_bvh.py tests/test_render.py
+OMNICALIB_DISABLE_NATIVE=1 .venv/bin/python -m pytest -q \
+  tests/test_proximity.py tests/test_rtree.py tests/test_triangle_icp.py
+```
 
 ## Preserve experiment provenance
 
-Every benchmark records a numerical source fingerprint, the plan, random seeds,
-configuration snapshots, and referenced asset hashes. Even a behavior-preserving
-source refactor changes that fingerprint. Run it into a **new output directory**;
-do not resume or merge records from another fingerprint. Historical reports
-remain evidence for their own snapshots, not new results for current code.
+Each synthetic batch records a numerical source fingerprint, the plan, random
+seeds, configuration snapshots and referenced asset hashes. The fingerprint
+covers the package's Python and C++ sources. Earlier Python-only snapshots
+retain their original digest. A separate manifest entry records the selected
+search backend and the native binary's SHA-256 when present. Resume and merge
+require these values to agree. Use a **new output directory** after changing
+the implementation or binary. Source snapshots and review bundles include
+`setup.py` and omit compiled extensions.
 
 Rendered batches can retain substantial mesh memory. Increase concurrent
 processes gradually while checking available RAM; CPU count alone does not

@@ -1,23 +1,42 @@
 # Exact ICP replay
 
-The robust replay benchmark starts with saved synthetic depth frames. It times
-model loading, index construction, fitting and report generation. It excludes
-rendering, garbage collection before each call and writing the report to disk.
+The [robust replay](../scripts/benchmark_replay.py) fits saved synthetic
+observations. It measures model loading, index construction, fitting and report
+construction. Rendering, pre-call garbage collection and writing the report
+are outside the timed region. The estimator reads observations and leaves
+synthetic truth unloaded.
 
-| Arm | Input points in eight frames | Main median | Updated median | Speedup |
-|---|---:|---:|---:|---:|
-| Left | 9,970 | 24.76 s | 5.44 s | 4.55× |
-| Right | 9,897 | 17.25 s | 4.65 s | 3.71× |
-| Dual | 13,169 | 13.52 s | 4.01 s | 3.37× |
+The first [R-tree measurements](results/icp_search.json) cover
+[revision `e727f8d`](https://github.com/chase6305/OmniCalibration/commit/e727f8d60719f6d19333a6a452d315efc1485dc5).
+The current implementation includes a separate optional native search path,
+a revised R-tree fallback and an uncached rendering benchmark.
 
-Each row compares six pairs against [main at `3c15945`](https://github.com/chase6305/OmniCalibration/commit/3c159456b2aec0d8df4ccceab75dbb0187ed8d3b).
-The order alternated between pairs. Speedup is the main median divided by
-the updated median. Every pair agreed on all non-timing fields, including the chosen
-solution, solver histories, diagnostics and proposed corrections. The
-[measurements](results/icp_search.json) include individual timings, source and
-input hashes, and the execution environment. These are workload-specific CPU
-measurements on a shared Linux workstation with one logical CPU available to
-each timed process.
+The two implementations ran on one logical CPU, alternating order across
+six pairs per mode. These are medians of full replay calls. The candidate
+used the native hierarchy. Each pair agreed on all non-timing report fields.
+
+| Arm | First R-tree revision | Current | Speedup |
+|---|---:|---:|---:|
+| Left | 5.44 s | 1.51 s | 3.61× |
+| Right | 4.29 s | 1.02 s | 4.19× |
+| Dual | 3.85 s | 1.07 s | 3.60× |
+
+## Select the search backend
+
+The [build](../setup.py) tries to compile a single-threaded C++11 extension
+with the CPython headers. The [loader](../omnicalib/proximity.py) requires
+a local binary with a matching source digest. The locked environment provides
+the Python dependencies for either path. Check which one will run.
+
+```bash
+.venv/bin/python -c 'from omnicalib.proximity import triangle_backend; print(triangle_backend())'
+```
+
+A result of `native` includes the binary SHA-256. Missing, stale or disabled
+extensions select `rtree`. Set `OMNICALIB_DISABLE_NATIVE=1` before installing
+to skip compilation, or before launching Python to force the fallback for
+that process. Reinstall after editing the C++ source. The renderer's choice
+of Embree or R-tree is independent.
 
 ## How a match is refreshed
 
@@ -41,90 +60,102 @@ to the closest surface anywhere on the robot.
   retry starts a new search history. The sampled matcher uses its existing
   point-cloud search.
 
-The inner solve writes residuals and Jacobian blocks in frame order into arrays
-of known size. It evaluates the six camera perturbations together within each
-match group. Small three-dimensional cross products use fixed shapes during
-forward kinematics and point-to-plane differentiation.
+Forward kinematics follows the observed links and their ancestors, keeping
+the full joint state for mimic dependencies and frame-specific fixed positions.
+The inner solver batches adjacent groups within a frame. Single-row products
+stay separate to preserve matrix-vector rounding. It stops adding groups at
+4,096 points and leaves larger individual groups intact. Residuals and
+Jacobian rows keep their association order. Diagonal depth and shared encoder
+whitening use a single independent output so robust losses can modify it.
 
-## Indexes and memory
+## Candidate bounds and memory
 
-[Triangle queries](../omnicalib/proximity.py) bound each search box by the
-distance to a referenced vertex and any supplied limit. A vertex farther than
-the largest limit cannot tighten any box. The [R-tree builder](../omnicalib/_rtree.py)
-bulk-loads triangle bounds with up to 32 entries per node when the native array API
-is available. Older installations use the trimesh builder.
+Both paths use inclusive boxes. Each radius is the smaller of the supplied
+limit and the nearest referenced vertex distance, plus `1e-10` m. An orphan
+vertex cannot tighten a search. A bounded query can return a more distant
+candidate when no projection lies within the bound. The ICP matcher checks
+the actual distances before accepting a result.
 
-Near convergence, a frame can reuse candidate face IDs for a static mesh.
-For groups of at least 64 query rows, a tentative search expands each box by
-0.5 mm on each side. Reuse requires every current box to fit inside its saved
-box. Both new and reused candidates are clipped to the current inclusive box
-intersections. This preserves the candidate set for each row, including empty rows.
+- The [native hierarchy](../omnicalib/_bvh.cpp) splits on face-box centers,
+  with a median fallback for clustered data. It visits the nearer child first.
+  Each closer vertex belongs to a face overlapping the current box, so the
+  traversal can tighten the radius as it goes. It projects and reduces hits
+  in each leaf without storing point–face pairs. A provisional winner outside
+  the final box triggers a fresh search at the final radius. This matters for
+  very small triangles near the projection tolerance.
+- The [R-tree path](../omnicalib/_rtree.py) uses a separate vertex index.
+  Where supported, it bulk-loads up to 32 entries per node and orders axes
+  by the mean face width relative to the mesh span. Queries keep the original
+  XYZ coordinates. Older installations use the Trimesh builder.
+- Each solve allows 8 MiB across frames for R-tree candidate arrays. A group
+  of at least 64 rows can retain a batch with 0.5 mm of padding per side.
+  Reuse requires every new box to fit its saved box. Fresh and reused batches
+  are clipped to the same inclusive bounds. An oversized cache fill falls
+  back to streaming. The projection target is 16,384 pairs per batch, with
+  a single denser row kept intact.
 
-Each solve budgets 8 MiB across frames for retained candidate arrays. A cache
-fill that exceeds its allowance or one batch is discarded. Ordinary queries
-stream complete rows with a target of 16,384 point–face pairs. One dense row
-can exceed that target. Projection temporaries are released between batches.
-Mesh indexes, solver arrays and temporary allocations are separate from the
-cache allowance.
+Both paths interpret a face with a repeated first vertex `[A, A, C]` as
+`[A, C, A]` to project onto the remaining segment without a zero denominator.
+The source mesh, face IDs and normals stay unchanged. The asset adapter
+shares geometry between independent random draws and releases its temporary
+mesh caches after fitting. The solver leaves caller-owned meshes intact.
 
-Six synthetic sphere queries used 320 or 1,280 faces and 2,000 or 10,000
-points, with either a 20 mm limit or no limit. Projected coordinates,
-distances and triangle IDs matched exactly. Median query speedups ranged
-from 1.30× to 1.56× across eight alternating pairs per workload.
+## Rendering and reuse
 
-The table shows **peak resident memory for the whole process** on Linux.
-Fresh workers started from a small launcher. The query compared 40,000 fixed
-points against 1,280 faces without a distance limit. Its output hashes
-matched, and peak RSS fell by 19.5%. The other rows measure three consecutive
-left-arm replays in each worker, keeping the reports until after sampling.
+The [renderer](../omnicalib/render.py) transforms vertices in link order and
+keeps face boundaries for label lookup. Embree identifies first hits. Only
+hit planes and normals need double-precision evaluation. Near and far clipping
+still apply to the first intersection's optical depth. A complete miss yields
+an empty depth image with background labels on either backend.
 
-| Workload | Main peak RSS | Updated peak RSS |
-|---|---:|---:|
-| Single query | 113.36 MiB | 91.25 MiB |
-| Three replays, automatic GC | 343.59 MiB | 333.46 MiB |
-| Three replays, full collection before each call | 267.74 MiB | 263.16 MiB |
-
-All twelve reports from the memory experiment agree after excluding timings.
-No tracked `Trimesh` objects remained after the final full collection in any worker.
+The benchmark flag `--render-cache-mib N` enables a process-local cache of
+clean depth, link IDs and camera normals. It defaults to zero. Keys include
+the posed vertex and face bytes, link boundaries, geometry scale, camera
+pose, intrinsics and backend. Hits return independent copies. Noise,
+selection and fitting run separately for every case. The limit covers retained
+pixel arrays only. Meshes, solver arrays, transient copies and cache bookkeeping
+need additional memory.
 
 ## Regression coverage
 
-The 14-scenario plan uses four fixed seeds (22001–22004). The baseline came
-from an existing complete batch whose numerical sources, plan, configurations,
-environment and 20 asset files matched the selected main revision and inputs.
-The updated batch ran from a fresh source snapshot. Both batches passed the
-audit. The comparison covered all 56 records with zero exceptions and zero
-field changes after excluding only the source fingerprint, elapsed time and
-rendering time.
+The [14-scenario plan](../configs/benchmark_throughput.json) uses seeds
+22001–22004. The existing main batch and a fresh run of all 56 cases passed
+independent audits. The two batches had matching configurations, environment
+and 20 asset files. The candidate ran in one process with a 128 MiB render
+cache. It recorded 224 hits, 144 misses and 99,532,800 retained pixel bytes.
 
-Both versions accepted 52 trials and rejected all four unanchored left-arm
-trials for rank deficiency. One **accepted** dual-arm quadratic-noise trial
-(`dual_quadratic_axial`, seed 22003) still reached **0.13039°** maximum joint
-error, above the 0.1° reference. The acceptance criteria are unchanged. These
-experiments do not establish hardware accuracy.
+The comparison found no exceptions and no differing data after excluding
+the source fingerprint, elapsed time and rendering time. This includes
+solver histories, diagnostics and proposals. Both versions accepted 52
+trials and rejected all four unanchored left-arm trials for rank deficiency.
+The accepted dual-arm quadratic-noise trial with seed 22003 still reached
+**0.13039°** maximum joint error, above the 0.1° reference. These synthetic
+tests do not establish hardware accuracy.
 
-The full reproduction produced nine matching JSON reports after excluding
-timings and the verified location of the replayed dataset. All four NPZ archives
-and the depth preview PNG matched byte for byte. An additional test builds a
-moving arm and a fixed anchor from two boxes. It recovers the planted offset,
-camera and scale, and compares every result field to a fresh search with the
-original gate. This test requires no external robot assets.
+The full reproduction matched nine JSON reports after excluding timings and
+the verified location of the replayed dataset. Four NPZ archives and the
+depth preview PNG matched byte for byte. The [cold-search test](../tests/test_triangle_icp.py)
+also compares a complete joint, camera and scale fit against fresh searches
+at the original gate without requiring robot assets.
 
-The locked environment passed all 160 tests. The 65 focused tests also passed
-with Rtree 1.3.0 on NumPy 1.26.4 and with Rtree 1.4.1 on NumPy 2.2.6. In the
-core-only environment 101 tests passed and 59 skipped for missing simulation
-dependencies.
+The locked environment passed **194 tests**. The same 116 focused tests
+passed with Rtree 1.3.0, with NumPy 2.2.6, and with Python 3.12.14 and
+NumPy 2.5.5. In a core-only environment 110 tests passed and 82 skipped.
+The optional extension was also checked in wheel, editable and compiler-free
+installations.
 
 ## Reproduce the measurements
 
-Use the locked environment and the external assets described in the
-[README](../README.md). Run `bash scripts/reproduce.sh` in a fresh checkout to
-generate the three datasets under `outputs/`. Choose a free logical CPU from
-the process affinity mask and check available memory and system load first.
+Use the [locked environment and external assets](../README.md). From a fresh
+checkout run `bash scripts/reproduce.sh` to create the datasets. Choose a
+free logical CPU after checking available memory and system load. The scripts
+execute archived Python code from the selected revisions, so use trusted
+local commits. Both reference revisions here predate the C++ extension.
 
 ```bash
 set -euo pipefail
 base=3c159456b2aec0d8df4ccceab75dbb0187ed8d3b
+first=e727f8d60719f6d19333a6a452d315efc1485dc5
 assets="$(realpath ../HumanoidAssets/Marvin_M6_S_CCS_696_V4.0)"
 run="$(mktemp -d "$PWD/outputs/icp-XXXXXXXX")"
 export PYTHONPATH="$PWD"
@@ -132,53 +163,60 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_TH
 export OMP_THREAD_LIMIT=1 RAYON_NUM_THREADS=1 BLIS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 cpu=5  # Set this to an available CPU on your machine.
 runner=(taskset -c "$cpu" nice -n 10 "$PWD/.venv/bin/python")
+inputs=(--datasets outputs --asset-root "$assets")
+"${runner[@]}" -c 'from omnicalib.proximity import triangle_backend; assert triangle_backend()["name"] == "native"'
 
 for mode in left right dual; do
-  "${runner[@]}" scripts/benchmark_replay.py --baseline-ref "$base" \
-    --datasets outputs --asset-root "$assets" --mode "$mode" --repeats 6 \
-    --output "$run/replay_$mode.json"
+  for ref in "$base" "$first"; do
+    "${runner[@]}" scripts/benchmark_replay.py --baseline-ref "$ref" \
+      "${inputs[@]}" --mode "$mode" --repeats 6 --output "$run/${ref}_$mode.json"
+  done
+  OMNICALIB_DISABLE_NATIVE=1 "${runner[@]}" scripts/benchmark_replay.py \
+    --baseline-ref "$first" "${inputs[@]}" --mode "$mode" --repeats 4 \
+    --output "$run/rtree_$mode.json"
+  "${runner[@]}" scripts/benchmark_render.py --baseline-ref "$base" \
+    "${inputs[@]}" --mode "$mode" --repeats 4 --output "$run/render_$mode.json"
 done
-"${runner[@]}" scripts/benchmark_proximity.py --baseline-ref "$base" \
-  --repeats 8 --memory-points 40000 --output "$run/query.json"
+for disable in 0 1; do
+  OMNICALIB_DISABLE_NATIVE="$disable" "${runner[@]}" scripts/benchmark_proximity.py \
+    --baseline-ref "$base" --repeats 8 --memory-points 40000 \
+    --output "$run/query_$disable.json"
+done
 "${runner[@]}" scripts/benchmark_lifetime.py --baseline-ref "$base" \
-  --datasets outputs --asset-root "$assets" --mode left --repeats 3 \
-  --output "$run/lifetime.json"
+  "${inputs[@]}" --mode left --repeats 3 --output "$run/lifetime.json"
 ```
 
-For the [frozen regression plan](../configs/benchmark_throughput.json), use two
-separate source trees and the same asset directory. The numerical package for
-each run must come from its own tree. The recorded candidate ran two scenarios
-per process to limit retained rendering data. The following commands use that
-schedule for both versions and summarize all 56 runs together.
+For a fresh regression comparison, use the same asset directory and separate
+source trees. The older renderer can retain large meshes. Running two cases
+per process limits memory use when rebuilding that baseline.
 
 ```bash
 mkdir "$run/base"
 git archive "$base" omnicalib scripts configs pyproject.toml requirements-lock.txt \
   | tar -x -C "$run/base"
-mapfile -t cases < <("${runner[@]}" -c '
+(
+  export PYTHONPATH="$run/base"
+  mapfile -t cases < <("${runner[@]}" -c '
 import json
 with open("configs/benchmark_throughput.json") as file:
     for case in json.load(file)["cases"]:
         print(case["id"])
 ')
-for label in before after; do
-  root="$PWD"
-  if [[ "$label" == before ]]; then root="$run/base"; fi
-  (
-    export PYTHONPATH="$root"
-    batch=("${runner[@]}" "$root/scripts/benchmark.py" --output "$run/$label")
-    for ((i=0; i<${#cases[@]}; i+=2)); do
-      "${batch[@]}" --plan "$root/configs/benchmark_throughput.json" \
-        --asset-root "$assets" --resume --case "${cases[i]}" --case "${cases[i+1]}"
-    done
-    "${batch[@]}" --summarize-only
-    "${runner[@]}" "$root/scripts/audit_results.py" "$run/$label"
-  )
-done
+  batch=("${runner[@]}" "$run/base/scripts/benchmark.py" --output "$run/before")
+  for ((i=0; i<${#cases[@]}; i+=2)); do
+    "${batch[@]}" --plan "$run/base/configs/benchmark_throughput.json" \
+      --asset-root "$assets" --resume --case "${cases[i]}" --case "${cases[i+1]}"
+  done
+  "${batch[@]}" --summarize-only
+  "${runner[@]}" "$run/base/scripts/audit_results.py" "$run/before"
+)
+"${runner[@]}" scripts/benchmark.py --plan configs/benchmark_throughput.json \
+  --asset-root "$assets" --output "$run/after" --render-cache-mib 128
+"${runner[@]}" scripts/audit_results.py "$run/after"
 "${runner[@]}" scripts/compare_benchmarks.py "$run/before" "$run/after" \
   --output "$run/comparison.json"
 ```
 
-See the [development guide](DEVELOPMENT.md#preserve-experiment-provenance) for
-the exact comparison rules and [experiment guide](EXPERIMENTS.md) for
-checkpointing and resuming a batch.
+See the [development guide](DEVELOPMENT.md#preserve-experiment-provenance)
+for source fingerprints and the [experiment guide](EXPERIMENTS.md) for
+checkpoint and resume behavior.
