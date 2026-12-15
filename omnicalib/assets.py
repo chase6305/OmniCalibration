@@ -344,6 +344,22 @@ def _fit_evidence(fit):
     }
 
 
+def _reaching_targets(config, robot):
+    """Express configured reaching targets in the nominal root frame."""
+    specification = config.get("reaching_targets")
+    if not specification:
+        raise ValueError("Configure reaching_targets for this robot/root frame")
+    zero = robot.fk(np.zeros(len(robot.active_names)))
+    return {
+        entry["link"]: pose(
+            so3_exp([0, 0, np.deg2rad(entry["orientation_z_delta_deg"])])
+            @ zero[entry["link"]][:3, :3],
+            entry["position"],
+        )
+        for entry in specification
+    }
+
+
 def run_asset_demo(
     config_path,
     asset_root=None,
@@ -483,18 +499,7 @@ def run_asset_demo(
     if posture_mode == "reaching":
         from .motion import sample_reaching_poses
 
-        specification = config.get("reaching_targets")
-        if not specification:
-            raise ValueError("Configure reaching_targets for this robot/root frame")
-        zero = robot.fk(np.zeros(n))
-        reaching_targets = {
-            entry["link"]: pose(
-                so3_exp([0, 0, np.deg2rad(entry["orientation_z_delta_deg"])])
-                @ zero[entry["link"]][:3, :3],
-                entry["position"],
-            )
-            for entry in specification
-        }
+        reaching_targets = _reaching_targets(config, robot)
         reaching_q = sample_reaching_poses(robot, reaching_targets, frames_count, seed=seed + 40009)
     elif posture_mode != "random":
         raise ValueError("Choose random or reaching posture mode")
