@@ -147,13 +147,64 @@ def _embree_hits(geometry, origins, directions):
     return hits, ray_ids[valid], triangle_ids[valid], normals[valid]
 
 
+def _empty_image(shape):
+    # The renderer and sparse cache must agree on all background bytes.
+    return np.full(shape, np.nan), np.full(shape, -1, np.int32), np.full((*shape, 3), np.nan)
+
+
+@dataclass
+class _CachedImage:
+    """Own clean pixels, optionally omitting the renderer's uniform background."""
+
+    shape: tuple[int, int]
+    fields: tuple[np.ndarray, ...]
+    nbytes: int
+    pixels: np.ndarray | None = None
+
+    @classmethod
+    def capture(cls, arrays, capacity):
+        if not capacity:
+            return None
+        depth, labels, normals = arrays
+        size = sum(a.nbytes for a in arrays)
+        # Scattering sparse pixels costs more than copying a dense image.
+        # Keep tiny and dense images whole. Empty views also stay dense so
+        # they always consume budget and cannot accumulate without bound.
+        if depth.size >= 256:
+            visible = labels >= 0
+            count = np.count_nonzero(visible)
+            if 0 < count <= depth.size // 4:
+                stored = count * (size // depth.size + np.dtype(np.intp).itemsize)
+                if stored > capacity:
+                    return None
+                pixels = np.flatnonzero(visible)
+                fields = (
+                    depth.ravel()[pixels],
+                    labels.ravel()[pixels],
+                    normals.reshape(-1, 3)[pixels],
+                )
+                return cls(depth.shape, fields, stored, pixels)
+        if size <= capacity:
+            return cls(depth.shape, tuple(a.copy() for a in arrays), size)
+        return None
+
+    def restore(self):
+        if self.pixels is None:
+            return tuple(a.copy() for a in self.fields)
+        depth, labels, normals = _empty_image(self.shape)
+        depth.ravel()[self.pixels] = self.fields[0]
+        labels.ravel()[self.pixels] = self.fields[1]
+        normals.reshape(-1, 3)[self.pixels] = self.fields[2]
+        return depth, labels, normals
+
+
 class RenderCache:
     """Bounded reuse of clean first-hit images within one synthetic batch.
 
     Identify each image by the ordered local meshes, their transforms,
     the camera and backend. A hit skips building the posed triangle arrays.
-    Keep only pixel arrays and return independent copies so a caller can change
-    an image without affecting subsequent noise draws or calibration runs.
+    Count pixel arrays and their indices. Return independent copies so
+    callers can edit images without affecting subsequent noise draws or fits.
     """
 
     def __init__(self, max_bytes):
@@ -167,17 +218,17 @@ class RenderCache:
         if key in self._entries:
             self.hits += 1
             self._entries.move_to_end(key)
-            return tuple(a.copy() for a in self._entries[key])
+            return self._entries[key].restore()
 
         self.misses += 1
         arrays = draw()
-        size = sum(a.nbytes for a in arrays)
-        if size <= self.max_bytes:
-            while self.retained_bytes + size > self.max_bytes:
+        entry = _CachedImage.capture(arrays, self.max_bytes)
+        if entry is not None:
+            while self.retained_bytes + entry.nbytes > self.max_bytes:
                 _, oldest = self._entries.popitem(last=False)
-                self.retained_bytes -= sum(a.nbytes for a in oldest)
-            self._entries[key] = tuple(a.copy() for a in arrays)
-            self.retained_bytes += size
+                self.retained_bytes -= oldest.nbytes
+            self._entries[key] = entry
+            self.retained_bytes += entry.nbytes
         return arrays
 
 
@@ -254,9 +305,7 @@ def _render_geometry(geometry, face_ends, camera_pose, intrinsics, backend):
     else:
         raise ValueError("Choose embreex or rtree ray backend")
     points_camera = transform_points(inverse(camera_pose), hits)
-    depth = np.full(len(directions), np.nan)
-    labels = np.full(len(directions), -1, dtype=np.int32)
-    normals = np.full((len(directions), 3), np.nan)
+    depth, labels, normals = _empty_image((len(directions),))
     valid = (points_camera[:, 2] >= intrinsics.near) & (points_camera[:, 2] <= intrinsics.far)
     ray_ids = ray_ids[valid]
     depth[ray_ids] = points_camera[valid, 2]

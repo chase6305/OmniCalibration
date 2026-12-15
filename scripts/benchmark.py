@@ -248,7 +248,7 @@ def main():
     )
     parser.add_argument(
         "--render-cache-mib", type=int, default=0,
-        help="Reuse clean images in this process up to this many MiB of pixel arrays (default 0)",
+        help="Reuse clean images up to this many MiB of pixel data and indices (default 0)",
     )
     parser.add_argument(
         "--summarize-only",

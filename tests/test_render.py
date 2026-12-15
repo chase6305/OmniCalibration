@@ -192,6 +192,65 @@ def test_render_cache_evicts_least_recently_used_poses_and_skips_oversized_frame
     assert (cache.hits, cache.misses) == (2, 5)
 
 
+@pytest.mark.parametrize("backend", ["embreex", "rtree"])
+def test_sparse_render_cache_restores_clean_pixels_independently(backend):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip(backend)
+    robot = Robot("base", [])
+    surfaces = [Surface("base", [[0, 0, 0]], [[0, 0, 1]], trimesh.creation.box())]
+    camera = Pinhole(23, 16, 6.1, 6.1, 7, 8)
+    view = pose(translation=[0, 0, -1.5])
+
+    def render(cache):
+        image = render_depth(robot, [], surfaces, view, camera, backend, cache=cache)
+        return image.depth, image.link_ids, image.normals_camera
+
+    expected = render(None)
+    count = np.count_nonzero(expected[1] >= 0)
+    assert 0 < count < expected[0].size // 4
+    size = count * (8 + 4 + 3 * 8 + np.dtype(np.intp).itemsize)
+    cache = RenderCache(size)
+    for _ in range(3):
+        for actual, clean in zip(render(cache), expected, strict=True):
+            assert (actual.shape, actual.dtype) == (clean.shape, clean.dtype)
+            assert actual.tobytes() == clean.tobytes()
+            actual.fill(17)
+    assert (cache.hits, cache.misses, cache.retained_bytes) == (2, 1, size)
+    for capacity in (0, size - 1):
+        small = RenderCache(capacity)
+        render(small)
+        render(small)
+        assert (small.hits, small.misses, small.retained_bytes) == (0, 2, 0)
+
+
+def test_render_cache_accounts_for_mixed_dense_and_sparse_evictions():
+    def draw(count):
+        depth = np.full((16, 16), np.nan)
+        labels = np.full(depth.shape, -1, dtype=np.int32)
+        normals = np.full((*depth.shape, 3), np.nan)
+        pixels = np.arange(count) * 3
+        depth.flat[pixels] = 1
+        labels.flat[pixels] = pixels % 2
+        normals.reshape(-1, 3)[pixels] = [-0.0, 0.0, -1.0]
+        return depth, labels, normals
+
+    dense = 256 * 36
+    sparse = 64 * (36 + np.dtype(np.intp).itemsize)
+    cache = RenderCache(dense + sparse)
+    cache._render("quarter", lambda: draw(64))
+    cache._render("over", lambda: draw(65))
+    assert cache.retained_bytes == dense + sparse
+    restored = cache._render("quarter", lambda: pytest.fail("expected a cache hit"))
+    for actual, expected in zip(restored, draw(64), strict=True):
+        assert actual.tobytes() == expected.tobytes()
+    cache._render("other", lambda: draw(64))
+    assert cache.retained_bytes == 2 * sparse  # evicted the least recently used dense view
+    cache._render("empty", lambda: draw(0))
+    assert cache.retained_bytes == dense + sparse
+    cache._render("other", lambda: pytest.fail("expected the newer sparse entry"))
+    assert (cache.hits, cache.misses) == (2, 4)
+
+
 def test_depth_noise_is_reproducible_and_does_not_mutate_input():
     depth = np.ones((30, 40))
     noise = DepthNoise(dropout=0.2, outlier_fraction=0.1)
