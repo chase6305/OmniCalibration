@@ -243,6 +243,17 @@ at seed 18007 still reached **0.20102°** maximum joint error. These replays
 reuse previous evaluation seeds. See the [original budget study](BUDGET_v032.md)
 for the accuracy limitations.
 
+We also selected five of these trials for a direct check against main
+and the current R-tree implementation. We retained each case's settings
+and disabled the render cache for the two new runs per trial. Both agreed
+with the corresponding native records on every non-timing data field.
+
+| Case | Seeds | Decision |
+|---|---|---|
+| `dual_quadratic_axial` | 12003, 12007, 12009 | Rejected for lack of ICP convergence |
+| `dual_quadratic_isotropic` | 12012 | Rejected for residual noise inconsistency |
+| `dual_quadratic_axial` | 18007 | Accepted above the 0.1° reference |
+
 ### Other checks
 
 The full reproduction matched nine JSON reports after excluding timings and
@@ -251,7 +262,7 @@ depth preview PNG matched byte for byte. The [cold-search test](../tests/test_tr
 also compares a complete joint, camera and scale fit against fresh searches
 at the original gate without requiring robot assets.
 
-The locked environment passed **213 tests**. Trimesh 4.4.0 passed 101
+The locked environment passed **214 tests**. Trimesh 4.4.0 passed 101
 focused tests. Each of three additional environments passed 165 focused
 tests, covering Rtree 1.3.0, NumPy 2.2.6, and Python 3.12.14 with NumPy
 2.5.5. Under Python 3.12, we also replayed each saved dataset once on main
@@ -272,6 +283,23 @@ missing case, and a second resume reused all 56. A switch to the other
 backend was rejected before writing. Merging shards with different
 dependency versions also stops before any writes.
 
+During `--resume` the runner extracts the statistics while verifying each
+checkpoint. It keeps the samples in memory and adds them in plan order.
+The detailed fit history and covariance stay in the checkpoint files.
+Recorded exceptions still count as failed runs.
+A case filter limits aggregation while validation covers the whole batch.
+
+For a fully cached 240-trial batch, median time fell from **0.162 to
+0.097 s** (1.67×) between `244ee3f` and `b0e7115`. We ran six alternating
+pairs in fresh processes on one CPU. Timings cover input verification and
+writing the manifest and summary after imports. No fits ran. Median peak
+RSS was 68.80 and 68.68 MiB. All checkpoint bytes were unchanged. Summaries
+matched after removing the resume timestamp and making four verified
+snapshot paths relative to each batch. The same comparison passed for
+12 and 24 selected records. All 400 intermediate summaries for the archive
+below also matched the earlier runner. The resume and comparison tests
+passed in four additional environments, 37 tests in each.
+
 The [batch comparator](../scripts/compare_benchmarks.py) reads one pair of
 histories at a time in case and seed order. It checks identity from the JSON
 and holds paths for records that arrive out of order. A second check on
@@ -281,7 +309,7 @@ from 127.25 to 33.50 MiB and median time from 0.616 to 0.465 s. Four
 alternating pairs of fresh processes produced identical reports. Timings
 cover parsing, validation and comparison after imports.
 
-The [benchmark runner](../scripts/benchmark.py) retains the numeric samples
+The [benchmark runner](../scripts/benchmark.py) at `3c97387` retains the samples
 needed for each statistic and recalculates only changed cases. We replayed
 the 400 archived [v0.3.0 trials](../configs/benchmark_final.json) in filename
 order, reading each JSON file and serializing the cumulative group statistics

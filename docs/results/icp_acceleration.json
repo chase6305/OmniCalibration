@@ -182,7 +182,8 @@
     "second_resume_cache_hits": 56,
     "differences_from_native_batch": 0,
     "exception_records": 0,
-    "verified_asset_files": 20
+    "verified_asset_files": 20,
+    "rechecked_at": "b0e71152ed007e9b44061eed38747fcbff605303"
   },
   "extended_regression": {
     "legacy_commit": "3933a7d1a2dd339c7964d61320c2f3156b35bba3",
@@ -304,6 +305,66 @@
       ],
       "max_joint_error_deg": 0.047442084070627444,
       "legacy_records_previously_available": 239
+    },
+    "targeted_checks": {
+      "scope": "Selected from the two historical suites. Fresh main and forced R-tree runs without caching against the same native records, keeping the original case settings. These five are included in the suite counts.",
+      "cases": [
+        {
+          "case": "dual_quadratic_axial",
+          "seed": 12003,
+          "parent_suite_trials": 240,
+          "accepted": false,
+          "reasons": [
+            "icp_not_converged"
+          ],
+          "max_joint_error_deg": 0.047442084070627444,
+          "verified_asset_files": 18
+        },
+        {
+          "case": "dual_quadratic_axial",
+          "seed": 12007,
+          "parent_suite_trials": 240,
+          "accepted": false,
+          "reasons": [
+            "icp_not_converged"
+          ],
+          "max_joint_error_deg": 0.03769324466194615,
+          "verified_asset_files": 18
+        },
+        {
+          "case": "dual_quadratic_axial",
+          "seed": 12009,
+          "parent_suite_trials": 240,
+          "accepted": false,
+          "reasons": [
+            "icp_not_converged"
+          ],
+          "max_joint_error_deg": 0.02074236922154291,
+          "verified_asset_files": 18
+        },
+        {
+          "case": "dual_quadratic_isotropic",
+          "seed": 12012,
+          "parent_suite_trials": 240,
+          "accepted": false,
+          "reasons": [
+            "residual_noise_inconsistent"
+          ],
+          "max_joint_error_deg": 0.025227226231869945,
+          "verified_asset_files": 18
+        },
+        {
+          "case": "dual_quadratic_axial",
+          "seed": 18007,
+          "parent_suite_trials": 64,
+          "accepted": true,
+          "reasons": [],
+          "max_joint_error_deg": 0.2010232853525671,
+          "verified_asset_files": 18
+        }
+      ],
+      "changes": 0,
+      "exception_records": 0
     }
   },
   "tests": {
@@ -311,7 +372,7 @@
       "passed": 210
     },
     "locked_final": {
-      "passed": 213
+      "passed": 214
     },
     "core_only": {
       "passed": 125,
@@ -412,6 +473,19 @@
         "binary_sha256": "0c40b0c187f74113354d1c91f36e520f9e5fa278d7d68d33f25988747bdb98ac"
       },
       "main_native_rtree_match": true
+    },
+    "locked_at_measurement_runner": {
+      "passed": 213
+    },
+    "resume_and_comparator": {
+      "runner_commit": "b0e71152ed007e9b44061eed38747fcbff605303",
+      "passed_per_environment": 37,
+      "environments": [
+        "Rtree 1.3.0",
+        "NumPy 2.2.6",
+        "core only",
+        "CPython 3.12.14 with NumPy 2.5.5"
+      ]
     }
   },
   "batch_statistics": {
@@ -965,5 +1039,40 @@
       }
     },
     "scope": "Uncached rendering only. Each sequence uses one fresh process with initial full collection and automatic GC. RSS includes loading."
+  },
+  "resume_runner_commit": "b0e71152ed007e9b44061eed38747fcbff605303",
+  "cached_resume": {
+    "before_commit": "244ee3f19f10ce3c051c1a578d43249cd07122fc",
+    "after_commit": "b0e71152ed007e9b44061eed38747fcbff605303",
+    "scope": "One fully cached 240-trial batch. Fresh processes in alternating order on one CPU. Time covers benchmark.main after imports including input validation, manifest and summary writes. No fits. RSS is the peak for each process. Record bytes unchanged.",
+    "comparison": "Ignore resumed_utc and express the four verified frozen config paths relative to their own batch directory.",
+    "measurements": {
+      "old": {
+        "seconds": [0.1643018419854343, 0.15751084289513528, 0.1582687320187688, 0.15925939613953233, 0.2518057869747281, 0.16426535695791245],
+        "peak_rss_bytes": [72261632, 71942144, 73871360, 71942144, 72032256, 73601024],
+        "median_seconds": 0.1617623765487224,
+        "median_peak_rss_bytes": 72146944.0
+      },
+      "new": {
+        "seconds": [0.1064790019299835, 0.1125643530394882, 0.09649065416306257, 0.09699490410275757, 0.09644375508651137, 0.09538439800962806],
+        "peak_rss_bytes": [72630272, 72015872, 71954432, 73601024, 72019968, 72011776],
+        "median_seconds": 0.09674277913291007,
+        "median_peak_rss_bytes": 72017920.0
+      }
+    },
+    "pairs": 6,
+    "records": 240,
+    "summary_sha256": "58eed0793daa532699da94f22032084a4461599ede1283a427b3caa9e2e09a27",
+    "script_sha256": {
+      "old": "b4554ac99e8ae52cd7e92b408276c1eae8c490afc352f1baf43db18b6f384842",
+      "new": "20d8512a13548608e484f21a899fcd706a33fffdcf748805641ce740699a6c1b"
+    },
+    "speedup": 1.6720873433508163,
+    "additional_summary_checks": {
+      "archived_prefixes": 400,
+      "prefix_summaries_sha256": "3fcaffc2d40853e0063d34c50ad164e115e298766d50475d13695546fba15b0c",
+      "fully_cached_subset_sizes": [12, 24, 240],
+      "summary_changes": 0
+    }
   }
 }
