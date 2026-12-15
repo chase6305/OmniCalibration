@@ -290,7 +290,14 @@ class _UpperObjective:
         return self._cached_residual.copy()
 
 
-def _match_triangles(surfaces, transforms, observed, distance, surface_distance_normals, previous):
+def _box_distances(bounds, local):
+    delta = np.maximum(np.maximum(bounds[0] - local, local - bounds[1]), 0.0)
+    return np.linalg.norm(delta, axis=1)
+
+
+def _match_triangles(
+    surfaces, transforms, observed, distance, surface_distance_normals, previous, anchor_links
+):
     """Use the last projected points only to bound a fresh nearest-surface search."""
     from .proximity import TriangleIndex
 
@@ -309,16 +316,23 @@ def _match_triangles(surfaces, transforms, observed, distance, surface_distance_
     best_surface = np.full(count, -1, dtype=int)
     best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
 
+    if anchor_links is not None:
+        # During camera initialization only anchors contribute residuals.
+        # Still let moving links compete for every potential anchor point.
+        eligible = np.zeros(count, dtype=bool)
+        for surface in surfaces:
+            if surface.link in anchor_links:
+                local = transform_points(inverse(transforms[surface.link]), observed)
+                eligible |= _box_distances(surface.mesh.bounds, local) < distance
+        best_distance[~eligible] = 0.0
+
     def search(radii):
         for i, surface in enumerate(surfaces):
             if surface._triangle_index is None:
                 surface._triangle_index = TriangleIndex(surface.mesh)
             index = surface._triangle_index
             local = transform_points(inverse(transforms[surface.link]), observed)
-            box_delta = np.maximum(
-                np.maximum(index.bounds[0] - local, local - index.bounds[1]), 0.0
-            )
-            lower = np.linalg.norm(box_delta, axis=1)
+            lower = _box_distances(index.bounds, local)
             candidate = np.flatnonzero((lower < best_distance) & (lower <= radii))
             if not len(candidate):
                 continue
@@ -363,7 +377,9 @@ def _match_frame(
     surface_distance_normals=True,
     trim_scope="link",
     depth_scale=1.0,
+    *,
     previous=(),
+    anchor_links=None,
 ):
     """Match in link-local coordinates so full meshes stay static and indexed."""
     transforms = _frame_fk(robot, frame, offsets)
@@ -387,7 +403,13 @@ def _match_frame(
             best_normals[rows] = surface.normals[local_indices]
     else:
         best_distance, best_surface, best_points, best_normals = _match_triangles(
-            surfaces, transforms, observed, distance, surface_distance_normals, previous
+            surfaces,
+            transforms,
+            observed,
+            distance,
+            surface_distance_normals,
+            previous,
+            anchor_links,
         )
     retained = best_surface >= 0
     if trim_fraction and retained.any():
@@ -579,7 +601,7 @@ def _initialize_camera(
         for camera_iteration in range(4):
             anchor_matches = [
                 (frame, [group for group in groups if group.link in independent])
-                for frame, groups in match_frames(x, correspondence_distance, 0.0)
+                for frame, groups in match_frames(x, correspondence_distance, 0.0, independent)
             ]
             count = sum(len(g.observed) for _, groups in anchor_matches for g in groups)
             if count < 6:
@@ -799,7 +821,7 @@ def calibrate_upper(
     # retries and local continuations start with their own search state.
     previous = [() for _ in frames]
 
-    def match_frames(parameters, distance, active_trim):
+    def match_frames(parameters, distance, active_trim, anchor_links=None):
         camera = chest_nominal @ se3_exp(correction(parameters))
         matches = []
         for i, frame in enumerate(frames):
@@ -816,6 +838,7 @@ def calibrate_upper(
                 trim_scope,
                 layout.depth_scale(parameters),
                 previous=previous[i],
+                anchor_links=anchor_links,
             )
             if matching == "triangle":
                 previous[i] = groups

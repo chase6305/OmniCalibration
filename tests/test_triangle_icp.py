@@ -73,6 +73,21 @@ def test_overly_tight_previous_bound_retries_at_the_original_gate():
     _assert_same_matches(_match_frame(*args, previous=previous), _match_frame(*args))
 
 
+def test_anchor_search_keeps_competing_links_and_skips_unreachable_rows():
+    robot, surfaces = _parallel_plates()
+    frame = DepthFrame([0.25], [[0, 0, 0.0625], [0, 0, 0.1875], [0, 0, 0.3125]])
+    args = (robot, surfaces, frame, [0.0], np.eye(4), 0.2, "triangle", 0)
+    full = _match_frame(*args)
+    restricted = _match_frame(*args, anchor_links={"base"})
+    _assert_same_matches(restricted[:1], full[:1])
+    np.testing.assert_array_equal(restricted[0].rows, [0])
+    # Row 1 is close enough to the base but the arm wins. Row 2 cannot
+    # reach the base at all and returns when full fitting starts.
+    np.testing.assert_array_equal(restricted[1].rows, [1])
+    np.testing.assert_array_equal(full[1].rows, [1, 2])
+    _assert_same_matches(_match_frame(*args, previous=restricted), full)
+
+
 @pytest.mark.parametrize("scope", ["link", "frame"])
 @pytest.mark.parametrize("distance_normals", [True, False])
 def test_motion_scale_and_trimming_match_full_search(scope, distance_normals):
