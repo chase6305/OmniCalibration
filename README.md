@@ -34,7 +34,9 @@ the R-tree fallback. Set `OMNICALIB_DISABLE_NATIVE=1` before starting Python
 to select that path. On three synthetic Marvin datasets the native index
 and solver changes sped up [single-CPU replay](docs/BATCHED_CALIBRATION.md#saved-observation-replay)
 by 15.87–22.43× relative to `3c15945`. Each fit loaded a fresh model.
-All non-timing report fields matched.
+All non-timing report fields matched. A later [mesh loading change](docs/MESH_LOADING.md)
+reduced peak process memory from 433.9 to 233.4 MiB over 20 consecutive
+dual-arm fits with a fresh model each time.
 
 ## Calibrate one or both arms
 
@@ -109,6 +111,7 @@ remain standalone numerical examples.
 | [Experiments](docs/EXPERIMENTS.md) | Frozen plans, results, audits, and historical comparisons |
 | [Exact ICP replay](docs/ICP_SEARCH.md) | Triangle search, rendering, memory limits and regression results |
 | [Model reuse](docs/MODEL_REUSE.md) | Repeated fits, cache invalidation, timings and memory use |
+| [Mesh loading](docs/MESH_LOADING.md) | Fresh models, geometry lifetime and peak memory on repeated fits |
 | [Batched calibration](docs/BATCHED_CALIBRATION.md) | Reaching poses, exact replay, image cache sizes and 728 synthetic trials |
 | [Continuation validation](docs/BUDGET_v032.md) | Budgets, fallback behavior, 64 synthetic trials |
 | [Development](docs/DEVELOPMENT.md) | Source map, provenance, [refactor checks](docs/READABILITY.md) |

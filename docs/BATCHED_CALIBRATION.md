@@ -85,6 +85,9 @@ series, including both triangle backends and the reuse comparison.
 
 ### Replay memory
 
+The figures in this section precede the [mesh loading update](MESH_LOADING.md).
+That follow-up compares `2826b3e` and `11ebc7b` over 20 fresh loads per arm.
+
 The [memory runner](../scripts/benchmark_lifetime.py) starts separate
 processes for each configuration. Each calls the solver five times.
 These are the observed **process peaks in MiB** with automatic garbage

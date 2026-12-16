@@ -2,7 +2,8 @@
 
 The timings here describe `dde264a` and `e4d4ee8`. For the later solver
 changes and the cost of storing sparse images, see
-[Batched calibration](BATCHED_CALIBRATION.md).
+[Batched calibration](BATCHED_CALIBRATION.md). For peak memory after
+the loader update, see [Mesh loading](MESH_LOADING.md).
 
 For repeated fits of the same robot, pass a [ModelCache](../omnicalib/assets.py)
 to `calibrate_dataset` or `run_asset_demo`. Use one instance per sequential
