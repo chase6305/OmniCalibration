@@ -57,6 +57,15 @@ class _ModelKey:
     geometry: str
 
 
+def _release_mesh(mesh):
+    """Drop large arrays on private meshes before cyclic collection."""
+    # Trimesh's helpers refer back to the mesh. Its setters replace None
+    # with empty arrays without modifying the storage of any existing views.
+    mesh._cache.clear()
+    mesh.faces = None
+    mesh.vertices = None
+
+
 class ModelCache:
     """Reuse meshes and triangle indices for one model in sequential calls.
 
@@ -73,7 +82,7 @@ class ModelCache:
     def clear(self):
         """Release the retained model, leaving lifetime counters intact."""
         for mesh, _ in self._geometry:
-            mesh._cache.clear()
+            _release_mesh(mesh)
         self._geometry, self._files, self._sources = [], [], []
         self._key = None
 
@@ -119,10 +128,44 @@ def sample_urdf_surfaces(urdf_path, links, samples_per_link=100, seed=7, geometr
     resolver and is rejected explicitly. Scene-node transforms are loaded by
     trimesh's mesh conversion. No silhouette, occlusion, or sensor simulation.
     """
-    return _load_surfaces(urdf_path, links, samples_per_link, seed, geometry)
+    return _load_surfaces(urdf_path, links, samples_per_link, seed, geometry, preserve_mesh=True)
 
 
-def _load_surfaces(urdf_path, links, samples_per_link, seed, geometry="visual", *, cache=None):
+def _load_fit_mesh(path):
+    """Bake a private scene in node order without copying each unique mesh."""
+    import trimesh
+
+    scene = trimesh.load(path, force="scene", process=False)
+    instances = [scene.graph[node] for node in scene.graph.nodes_geometry]
+    meshes = [scene.geometry[name] for _, name in instances]
+    if (
+        not meshes
+        or len({id(mesh) for mesh in meshes}) != len(meshes)
+        or any(type(mesh) is not trimesh.Trimesh for mesh in meshes)
+    ):
+        # Shared geometry needs an independent transform for each instance.
+        # Older trimesh versions implement force="mesh" through Scene.dump.
+        if hasattr(scene, "to_mesh"):
+            return scene.to_mesh()
+        return trimesh.util.concatenate(scene.dump())
+
+    for (transform, _), mesh in zip(instances, meshes, strict=True):
+        # Match the empty cache of Scene.dump's copy, including imported normals.
+        mesh._cache.clear()
+        mesh.apply_transform(transform)
+    if len(meshes) == 1:
+        return meshes[0]
+    vertices, faces = trimesh.util.append_faces(
+        [mesh.vertices for mesh in meshes], [mesh.faces for mesh in meshes]
+    )
+    for mesh in meshes:
+        _release_mesh(mesh)
+    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def _load_surfaces(
+    urdf_path, links, samples_per_link, seed, geometry="visual", *, cache=None, preserve_mesh=False
+):
     import trimesh
 
     rng = np.random.default_rng(seed)
@@ -141,7 +184,8 @@ def _load_surfaces(urdf_path, links, samples_per_link, seed, geometry="visual", 
         if link not in elements:
             raise ValueError(f"Unknown surface link: {link}")
         meshes = []
-        for element in elements[link].findall(geometry):
+        parts = elements[link].findall(geometry)
+        for element in parts:
             mesh_element = element.find("geometry/mesh")
             if mesh_element is None:
                 continue
@@ -152,7 +196,12 @@ def _load_surfaces(urdf_path, links, samples_per_link, seed, geometry="visual", 
             path = original.resolve()
             if cache is not None:
                 files.append((original, path, file_sha256(path)))
-            mesh = trimesh.load(path, force="mesh", process=False)
+            # Concatenating several URDF parts can preserve imported face
+            # normals on some trimesh versions. Keep that conversion intact.
+            if not preserve_mesh and len(parts) == 1 and path.suffix.lower() in (".glb", ".stl"):
+                mesh = _load_fit_mesh(path)
+            else:
+                mesh = trimesh.load(path, force="mesh", process=False)
             mesh.apply_scale(np.fromstring(mesh_element.get("scale", "1 1 1"), sep=" "))
             origin = element.find("origin")
             if origin is not None:
@@ -177,7 +226,12 @@ def _load_surfaces(urdf_path, links, samples_per_link, seed, geometry="visual", 
             mesh._cache.clear()
         else:
             mesh = trimesh.util.concatenate(meshes)
+            if not preserve_mesh:
+                for part in meshes:
+                    _release_mesh(part)
         surfaces.append(_sample_mesh(link, mesh, samples_per_link, rng))
+        if not preserve_mesh:
+            mesh._cache.clear(exclude=("triangles", "face_normals", "area_faces"))
     if cache is not None:
         cache._store(key, files, surfaces, sources)
     return surfaces, sources
@@ -202,9 +256,17 @@ def _sample_mesh(link, mesh, samples_per_link, rng):
 
 
 def _fit_asset_surfaces(
-    robot, surfaces, frames, camera_nominal, *, matching, model_cache=None, **options
+    robot,
+    surfaces,
+    frames,
+    camera_nominal,
+    *,
+    matching,
+    model_cache=None,
+    discard_meshes=False,
+    **options,
 ):
-    """Release transient data on meshes loaded exclusively for this fit."""
+    """Discard only private meshes once the fit needs no more than the samples."""
     # Drop temporary arrays before fitting. A reusable mesh also needs its
     # areas for independent draws on the next call.
     keep = ("triangles", "face_normals", "bounds", "referenced_vertices")
@@ -224,7 +286,11 @@ def _fit_asset_surfaces(
             # Triangle indices are built lazily on the first search.
             model_cache._remember_geometry(surfaces)
         for surface in surfaces:
-            surface.mesh._cache.clear(exclude=keep if retain else ())
+            if discard_meshes and not retain:
+                _release_mesh(surface.mesh)
+                surface.mesh = surface._triangle_index = None
+            else:
+                surface.mesh._cache.clear(exclude=keep if retain else ())
 
 
 def load_asset_config(config_path, asset_root=None):
@@ -424,8 +490,10 @@ def run_asset_demo(
     if observation_mesh_scale != 1.0:
         scaled = []
         for surface in observation_surfaces:
-            mesh = surface.mesh.copy()
-            mesh.apply_scale(observation_mesh_scale)
+            mesh = None
+            if rendered:
+                mesh = surface.mesh.copy()
+                mesh.apply_scale(observation_mesh_scale)
             scaled.append(
                 Surface(
                     surface.link, surface.points * observation_mesh_scale, surface.normals, mesh
@@ -551,6 +619,9 @@ def run_asset_demo(
             measured_q += rng_encoder.normal(0, np.deg2rad(encoder_noise_deg), n)
         frames.append(DepthFrame(measured_q, observed))
         actual_q_frames.append(actual_q.copy())
+    if rendered and observation_mesh_scale != 1.0:
+        for surface in observation_surfaces:
+            _release_mesh(surface.mesh)
     candidate_count = len(frames)
     selection_report = None
     if selection_count is not None:
@@ -634,6 +705,7 @@ def run_asset_demo(
         estimate_camera=estimate_camera,
         estimate_depth_scale=estimate_depth_scale,
         model_cache=model_cache,
+        discard_meshes=True,
         matching=matching,
         trim_fraction=trim_fraction,
         outer_iterations=outer_iterations,
@@ -831,6 +903,7 @@ def calibrate_dataset(
         dataset.camera_nominal,
         sigma=residual_sigma_m,
         model_cache=model_cache,
+        discard_meshes=True,
         matching=matching,
         estimate_camera=estimate_camera,
         estimate_depth_scale=estimate_depth_scale,

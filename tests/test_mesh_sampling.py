@@ -55,6 +55,63 @@ def test_single_mesh_recomputes_normals_from_geometry(tmp_path, monkeypatch):
     np.testing.assert_array_equal(surface.mesh.face_normals, expected)
 
 
+@pytest.mark.parametrize("layout", ["one", "separate", "shared", "multiple_visuals"])
+def test_fit_geometry_matches_public_sampling_in_source_order(tmp_path, layout):
+    _, urdf, _ = assets.load_asset_config(arm_fixture(tmp_path))
+    scene = trimesh.Scene()
+    transform = trimesh.transformations.rotation_matrix(0.7, [1, 2, 3])
+    transform[:3, 3] = [0.1, 0.2, -0.3]
+    scene.add_geometry(
+        trimesh.creation.box(), geom_name="box", node_name="original", transform=transform
+    )
+    other = trimesh.transformations.translation_matrix([1, -2, 3])
+    if layout == "separate":
+        scene.add_geometry(trimesh.creation.icosphere(subdivisions=1), transform=other)
+    if layout == "shared":
+        scene.graph.update(frame_to="instance", geometry="box", matrix=other)
+    scene.export(str(tmp_path / "arm.glb"))
+    filename = "arm.stl" if layout == "multiple_visuals" else "arm.glb"
+    visual = f"""<visual><origin xyz="0.1 2 0" rpy="-0.3 0.7 1.1"/>
+        <geometry><mesh filename="{filename}" scale="-1.5 0.5 1"/></geometry></visual>"""
+    if layout == "multiple_visuals":
+        # Older trimesh releases retain supplied STL normals on concatenation.
+        visual += '<visual><geometry><mesh filename="arm.stl"/></geometry></visual>'
+    urdf.write_text(f'<robot name="test"><link name="arm">{visual}</link></robot>')
+    (expected,), sources = assets.sample_urdf_surfaces(urdf, ["arm"], 131, 42)
+    (actual,), inputs = assets._load_surfaces(urdf, ["arm"], 131, 42)
+    assert inputs == sources
+    for key in ("vertices", "faces", "face_normals", "area_faces", "bounds"):
+        np.testing.assert_array_equal(getattr(actual.mesh, key), getattr(expected.mesh, key))
+    np.testing.assert_array_equal(actual.points, expected.points)
+    np.testing.assert_array_equal(actual.normals, expected.normals)
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_private_mesh_storage_released_at_end_of_ownership(tmp_path, monkeypatch, reuse):
+    config = arm_fixture(tmp_path)
+    cache = assets.ModelCache() if reuse else None
+    loaded = []
+
+    def fail(robot, surfaces, *args, **options):
+        mesh = surfaces[0].mesh
+        assert len(mesh.faces) and len(mesh.vertices)
+        assert "triangles_cross" not in mesh._cache
+        loaded.append(mesh)
+        raise ValueError("interrupted fit")
+
+    monkeypatch.setattr(assets, "calibrate_upper", fail)
+    with pytest.raises(ValueError, match="interrupted fit"):
+        assets.run_asset_demo(config, frames_count=2, matching="triangle", model_cache=cache)
+    (mesh,) = loaded
+    if reuse:
+        assert len(mesh.faces) and len(mesh.vertices)
+        assert "area_faces" in mesh._cache
+        cache.clear()
+    # Keep the object alive to check cleanup independently of Python's GC.
+    assert not len(mesh.faces) and not len(mesh.vertices)
+    assert "triangles" not in mesh._cache
+
+
 def test_independent_observations_use_second_stream_without_reloading(tmp_path, monkeypatch):
     config = arm_fixture(tmp_path)
     _, urdf, robot = assets.load_asset_config(config)
@@ -89,6 +146,41 @@ def test_independent_observations_use_second_stream_without_reloading(tmp_path, 
         np.testing.assert_array_equal(
             frame.points_camera, transform_points(inverse(camera), points)
         )
+
+
+@pytest.mark.parametrize("rendered", [False, True])
+def test_scale_copies_only_for_rendering_and_keeps_cached_geometry(tmp_path, monkeypatch, rendered):
+    if rendered:
+        pytest.importorskip("embreex")
+    config = arm_fixture(tmp_path)
+    _, urdf, _ = assets.load_asset_config(config)
+    cache = assets.ModelCache()
+    (surface,), _ = assets._load_surfaces(urdf, ["arm"], 100, 7, cache=cache)
+    vertices = surface.mesh.vertices.copy()
+    original = surface.mesh.copy
+    copies = []
+
+    def copy():
+        copies.append(original())
+        return copies[-1]
+
+    monkeypatch.setattr(surface.mesh, "copy", copy)
+    assets.run_asset_demo(
+        config,
+        frames_count=3,
+        estimate_camera=False,
+        observation_mesh_scale=1.01,
+        model_cache=cache,
+        rendered=rendered,
+        camera_position=[0.3, -1.0, 0.2],
+        camera_target=[0.3, 0, 0],
+        outer_iterations=3,
+    )
+    assert cache.hits == 1
+    np.testing.assert_array_equal(surface.mesh.vertices, vertices)
+    assert len(copies) == int(rendered)
+    if rendered:
+        assert not len(copies[0].vertices) and not len(copies[0].faces)
 
 
 def test_transient_mesh_cache_released_even_after_fit_error(tmp_path, monkeypatch):
