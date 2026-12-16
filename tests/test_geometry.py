@@ -1,7 +1,17 @@
 import numpy as np
 import pytest
 
-from omnicalib.geometry import inverse, mean_se3, pose, se3_exp, se3_log, so3_exp
+from omnicalib.geometry import (
+    _inverse_batch,
+    _se3_log_batch,
+    inverse,
+    mean_se3,
+    pose,
+    se3_exp,
+    se3_log,
+    se3_pose_derivatives,
+    so3_exp,
+)
 from omnicalib.head import project_link_trajectory, relative_motions, sampson_residual
 from omnicalib.observability import analyze
 
@@ -12,6 +22,51 @@ def test_se3_round_trip(angle):
     transform = se3_exp(xi)
     np.testing.assert_allclose(se3_exp(se3_log(transform)), transform, atol=1e-9)
     np.testing.assert_allclose(inverse(transform) @ transform, np.eye(4), atol=1e-12)
+
+
+def test_batched_logs_match_scalar_at_both_rotation_branches():
+    rng = np.random.default_rng(709)
+    angles = [0.0, 1e-11, 0.999e-5, 1.001e-5, np.pi - 1e-9, np.pi]
+    angles = np.r_[angles, rng.uniform(0, np.pi, 384)]
+    axes = rng.normal(size=(len(angles), 3))
+    axes /= np.linalg.norm(axes, axis=1)[:, None]
+    transforms = np.repeat(np.eye(4)[None], len(angles), axis=0)
+    transforms[:, :3, :3] = so3_exp(axes * angles[:, None])
+    transforms[:, :3, 3] = rng.normal(size=axes.shape)
+    for group in (transforms[::-1], transforms[:2], transforms[-1:]):
+        np.testing.assert_array_equal(_se3_log_batch(group), [se3_log(t) for t in group])
+
+
+def test_stacked_inverse_and_pose_mean_keep_scalar_rounding():
+    rng = np.random.default_rng(408791)
+    poses = se3_exp(rng.normal(size=6)) @ np.array(
+        [se3_exp(row) for row in rng.normal(0, 0.01, (17, 6))]
+    )
+    for stack in (poses, poses[::-1], np.asfortranarray(poses), poses.astype(np.float32)):
+        np.testing.assert_array_equal(_inverse_batch(stack), [inverse(t) for t in stack])
+        mean = stack[0].copy()
+        for _ in range(50):
+            step = np.mean([se3_log(inverse(mean) @ t) for t in stack], axis=0)
+            mean = mean @ se3_exp(step)
+            if np.linalg.norm(step) < 1e-11:
+                break
+        np.testing.assert_array_equal(mean_se3(stack), mean)
+
+
+def test_pose_derivatives_match_six_full_pose_differences_exactly():
+    rng = np.random.default_rng(3207)
+    for angle in [0.0, 1e-8, 0.999e-5, 1.001e-5, 0.32, np.pi - 1e-6]:
+        nominal = se3_exp(rng.normal(size=6))
+        axis = rng.normal(size=3)
+        xi = np.r_[0.0, -1.5, 0.23, axis / np.linalg.norm(axis) * angle]
+        actual = se3_pose_derivatives(nominal, xi)
+        for i in range(6):
+            step = np.cbrt(np.finfo(float).eps) * max(1.0, abs(xi[i]))
+            delta = np.zeros(6)
+            delta[i] = step
+            expected = nominal @ (se3_exp(xi + delta) - se3_exp(xi - delta)) / (2 * step)
+            np.testing.assert_array_equal(actual[i], expected[:3])
+        np.testing.assert_array_equal(actual[:3, :, :3], np.zeros((3, 3, 3)))
 
 
 def test_mean_respects_common_transform():

@@ -41,15 +41,38 @@ def main():
     snapshot = args.directory / "source_snapshots" / summary["source_sha256"]
     match = re.search(r'^version = "([^"]+)"', (snapshot / "pyproject.toml").read_text(), re.M)
     version = match[1] if match else "unknown"
-    records = [json.loads(p.read_text()) for p in sorted((args.directory / "runs").glob("*.json"))]
-    complete = [row for row in records if "result" in row]
     groups = summary["groups"]
     observable_cases = {
         c["id"] for c in summary["plan"]["cases"] if c.get("expected_observable", True)
     }
-    observable = [r for r in complete if r["case"] in observable_cases]
-    accepted = sum(r["result"]["proposal"]["block_supported"] for r in observable)
-    reference_exceedances = [r for r in observable if r["result"]["max_joint_error_deg"] > 0.1]
+    # The report shows up to 20 examples per category. Count every run,
+    # retaining only those lines, in the same filename order as the tables.
+    observable = accepted = exceptional = above_reference = 0
+    failures, exceedances = [], []
+    for path in sorted((args.directory / "runs").glob("*.json")):
+        row = json.loads(path.read_text())
+        if "result" not in row:
+            exceptional += 1
+            continue
+        if row["case"] not in observable_cases:
+            continue
+        r = row["result"]
+        observable += 1
+        proposal = r["proposal"]
+        supported = proposal["block_supported"]
+        error = r["max_joint_error_deg"]
+        accepted += supported
+        if not supported and len(failures) < 20:
+            failures.append(
+                f"- `{row['case']}` / seed {row['seed']}："
+                f"{', '.join(proposal['block_reasons'])}；最大关节误差 {error:.5f}°。"
+            )
+        if error > 0.1:
+            above_reference += 1
+            if len(exceedances) < 20:
+                exceedances.append(
+                    f"- `{row['case']}` / seed {row['seed']}：{error:.5f}°，接受={supported}。"
+                )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         "# 验证记录",
@@ -66,7 +89,7 @@ def main():
         "",
         f"完成 **{summary['completed_runs']}/{summary['planned_runs']}** 个唯一试验：{len(summary['plan']['cases'])} 类场景，{len(summary['seeds'])} 个未用于本轮调参的种子。每个进程冻结数值模块、配置与源码哈希；没有依据新种子真值改动该冻结版本。",
         "",
-        f"预先声明可观测的 {len(observable)} 次已完成估计中，{accepted} 次通过数值接受条件；{len(reference_exceedances)} 次最大关节误差超过 0.1° 参考线。该参考线只是合成评估指标，不是论文指标或实机接受标准。",
+        f"预先声明可观测的 {observable} 次已完成估计中，{accepted} 次通过数值接受条件；{above_reference} 次最大关节误差超过 0.1° 参考线。该参考线只是合成评估指标，不是论文指标或实机接受标准。",
         "",
         "默认每次 8 帧、160×120 针孔图像、每帧至多 2000 点；实际光轴噪声标准差 0.2 mm，零偏注入 ±0.5°。编码器噪声案例为 0.01°，尺度案例为 +0.5%，距离平方案例的光轴标准差为 0.2 mm×z²（z 的数值以米计）。精确配置以 JSON 为准。",
         "",
@@ -133,31 +156,16 @@ def main():
             lines.append(
                 f"| {LABELS[name]} | {g['marginal_95pct_coverage']:.1%} | {g['rms_standardized_error']:.3f} |"
             )
-    failures = [
-        r
-        for r in complete
-        if not r["result"]["proposal"]["block_supported"] and r["case"] in observable_cases
-    ]
     lines += [
         "",
         "## 未接受结果与局限",
         "",
-        f"预期可观测场景有 {len(failures)} 次未通过接受条件，另有 {len(records) - len(complete)} 次异常。退化单臂对照应给出 12/13 秩并保留名义修正。",
+        f"预期可观测场景有 {observable - accepted} 次未通过接受条件，另有 {exceptional} 次异常。退化单臂对照应给出 12/13 秩并保留名义修正。",
     ]
     if failures:
-        lines.append("")
-    for row in failures[:20]:
-        r = row["result"]
-        lines.append(
-            f"- `{row['case']}` / seed {row['seed']}：{', '.join(r['proposal']['block_reasons'])}；最大关节误差 {r['max_joint_error_deg']:.5f}°。"
-        )
-    if reference_exceedances:
-        lines += ["", "超过 0.1° 参考线的案例也完整保留；低残差或局部满秩不保证正确恢复。"]
-        for row in reference_exceedances[:20]:
-            r = row["result"]
-            lines.append(
-                f"- `{row['case']}` / seed {row['seed']}：{r['max_joint_error_deg']:.5f}°，接受={r['proposal']['block_supported']}。"
-            )
+        lines += ["", *failures]
+    if exceedances:
+        lines += ["", "超过 0.1° 参考线的案例也完整保留；低残差或局部满秩不保证正确恢复。", *exceedances]
     lines += [
         "",
         "历史失败包括固定迭代收紧距离导致丢失腕部观测、周期几何错误分支、整帧裁剪掩盖稀疏腕部、过小光轴噪声下限导致迭代不稳定。本轮保留开发与失败记录，没有并入全新种子统计，见 [第二轮日志](ROUND2_LOG.md)。",

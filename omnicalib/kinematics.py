@@ -1,6 +1,7 @@
 """URDF FK with fixed, revolute, continuous, prismatic and mimic joints."""
 
 import xml.etree.ElementTree as ET
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,6 +9,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .geometry import pose, so3_exp
+
+# Bound the workspace occupied by simultaneous 4x4 link transforms.
+_MAX_BATCH_TRANSFORMS = 32768
 
 
 @dataclass
@@ -23,6 +27,13 @@ class Joint:
     mimic: str | None = None
     multiplier: float = 1.0
     offset: float = 0.0
+
+
+def _rotation_screw(axis, origin):
+    """Spatial twist [origin cross axis, axis] for one pose or columns of poses."""
+    x, y, z = origin
+    wx, wy, wz = axis
+    return np.array([y * wz - z * wy, z * wx - x * wz, x * wy - y * wx, wx, wy, wz])
 
 
 class Robot:
@@ -57,25 +68,26 @@ class Robot:
             known.update(j.child for j in ready)
             ready_names = {j.name for j in ready}
             pending = [j for j in pending if j.name not in ready_names]
-        self._coefficients, self._constant = {}, {}
+        # A URDF joint follows at most one independent coordinate, even
+        # through a chain of mimic joints. Resolve its affine map once.
+        self._drivers = {}
+        indices = {name: i for i, name in enumerate(self.active_names)}
 
         def resolve(name, visited=()):
-            if name in self._coefficients:
-                return self._coefficients[name], self._constant[name]
+            if name in self._drivers:
+                return self._drivers[name]
             if name in visited or name not in self._by_name:
                 raise ValueError("Invalid or cyclic mimic dependency")
             j = self._by_name[name]
-            coeff = np.zeros(len(self.active_names))
-            constant = 0.0
-            if j.kind != "fixed":
-                if j.mimic is None:
-                    coeff[self.active_names.index(name)] = 1.0
-                else:
-                    source, offset = resolve(j.mimic, visited + (name,))
-                    coeff = j.multiplier * source
-                    constant = j.multiplier * offset + j.offset
-            self._coefficients[name], self._constant[name] = coeff, constant
-            return coeff, constant
+            if j.kind == "fixed":
+                driver = (None, 0.0, 0.0)
+            elif j.mimic is None:
+                driver = (indices[name], 1.0, 0.0)
+            else:
+                source, gain, bias = resolve(j.mimic, visited + (name,))
+                driver = (source, j.multiplier * gain, j.multiplier * bias + j.offset)
+            self._drivers[name] = driver
+            return driver
 
         for j in self.joints:
             resolve(j.name)
@@ -96,28 +108,55 @@ class Robot:
             raise ValueError("Expected one finite value for each independent joint")
         return positions
 
-    def _forward(self, q, with_jacobians=False):
+    def _for_links(self, links):
+        """Limit FK to these links and their ancestors, keeping the full joint state."""
+        required = set(links)
+        ordered = []
+        for joint in reversed(self._ordered):
+            if joint.child in required:
+                ordered.append(joint)
+                required.add(joint.parent)
+        # Keep the resolved drivers, including mimic sources on branches
+        # whose own poses are unused. The original model remains available.
+        view = copy(self)
+        view._ordered = ordered[::-1]
+        return view
+
+    def _forward(self, q, with_jacobians=False, columns=None):
         transforms = {self.root: np.eye(4)}
-        screws = {self.root: np.zeros((6, len(self.active_names)))} if with_jacobians else None
+        if with_jacobians:
+            # Match the column-major layout of selecting columns from the
+            # full matrix. BLAS rounding can otherwise change the ICP path.
+            width = len(self.active_names) if columns is None else len(columns)
+            order = "C" if columns is None else "F"
+            screws = {self.root: np.zeros((6, width), order=order)}
         for joint in self._ordered:
             before = transforms[joint.parent] @ joint.origin
+            if joint.kind == "fixed":
+                transforms[joint.child] = before
+                if with_jacobians:
+                    screws[joint.child] = screws[joint.parent].copy(order="K")
+                continue
             motion = np.eye(4)
-            coeff = self._coefficients[joint.name]
-            value = coeff @ q + self._constant[joint.name]
+            source, gain, bias = self._drivers[joint.name]
+            value = gain * q[source] + bias if source is not None else bias
             if joint.kind in ("revolute", "continuous"):
                 motion[:3, :3] = so3_exp(joint.axis * value)
             elif joint.kind == "prismatic":
                 motion[:3, 3] = joint.axis * value
             transforms[joint.child] = before @ motion
             if with_jacobians:
-                jac = screws[joint.parent].copy()
+                jac = screws[joint.parent].copy(order="K")
+                screws[joint.child] = jac
+                index = source if columns is None else columns.get(source)
+                if index is None or gain == 0.0:
+                    continue
                 axis = before[:3, :3] @ joint.axis
                 if joint.kind in ("revolute", "continuous"):
-                    screw = np.r_[-np.cross(axis, before[:3, 3]), axis]
-                    jac += screw[:, None] * coeff
+                    screw = _rotation_screw(axis, before[:3, 3])
+                    jac[:, index] += screw if gain == 1.0 else gain * screw
                 elif joint.kind == "prismatic":
-                    jac[:3] += axis[:, None] * coeff
-                screws[joint.child] = jac
+                    jac[:3, index] += axis if gain == 1.0 else gain * axis
         return (transforms, screws) if with_jacobians else transforms
 
     def fk(self, q, names=None):
@@ -133,12 +172,11 @@ class Robot:
 
     def calibration_independent_links(self, names=None):
         names = self.active_names if names is None else names
-        columns = [self.active_names.index(name) for name in names]
+        columns = {self.active_names.index(name) for name in names}
         moving = {self.root: False}
         for joint in self._ordered:
-            moving[joint.child] = moving[joint.parent] or bool(
-                np.any(self._coefficients[joint.name][columns])
-            )
+            source, gain, _ = self._drivers[joint.name]
+            moving[joint.child] = moving[joint.parent] or (source in columns and gain != 0)
         return {link for link, depends in moving.items() if not depends}
 
     def select(self, names, fixed_positions=None):
@@ -214,6 +252,7 @@ class SelectedRobot:
         self.active_names = list(names)
         if not names or len(set(names)) != len(names) or not set(names) <= set(robot.active_names):
             raise ValueError("Select unique independent joint names from the URDF")
+        self._columns = {robot.active_names.index(name): i for i, name in enumerate(names)}
         self.fixed_positions = dict.fromkeys(robot.active_names, 0.0)
         if fixed_positions:
             if not set(fixed_positions) <= set(robot.active_names):
@@ -223,22 +262,129 @@ class SelectedRobot:
     def _full_positions(self, q, fixed_positions):
         if len(q) != len(self.active_names):
             raise ValueError("Selected joint vector length mismatch")
-        fixed_positions = {} if fixed_positions is None else fixed_positions
-        if not set(fixed_positions) <= set(self.robot.active_names) - set(self.active_names):
-            raise ValueError(
-                "Per-frame fixed positions must name only uncalibrated independent joints"
-            )
-        return self.fixed_positions | fixed_positions | dict(zip(self.active_names, q, strict=True))
+        state = self.fixed_positions.copy()
+        if fixed_positions:
+            if not set(fixed_positions) <= set(self.robot.active_names) - set(self.active_names):
+                raise ValueError(
+                    "Per-frame fixed positions must name only uncalibrated independent joints"
+                )
+            state.update(fixed_positions)
+        state.update(zip(self.active_names, q, strict=True))
+        return state
+
+    def _for_links(self, links):
+        return self.robot._for_links(links).select(self.active_names, self.fixed_positions)
 
     def fk(self, q, fixed_positions=None):
         return self.robot.fk(self._full_positions(q, fixed_positions))
 
     def fk_with_jacobian(self, q, fixed_positions=None):
-        transforms, jacobians = self.robot.fk_with_jacobian(
-            self._full_positions(q, fixed_positions)
-        )
-        columns = [self.robot.active_names.index(name) for name in self.active_names]
-        return transforms, {link: jac[:, columns] for link, jac in jacobians.items()}
+        full = self.robot._positions(self._full_positions(q, fixed_positions))
+        return self.robot._forward(full, with_jacobians=True, columns=self._columns)
 
     def calibration_independent_links(self):
         return self.robot.calibration_independent_links(self.active_names)
+
+
+def _batch_fk(robot, links=None, *, fixed_positions=None):
+    """Prepare repeated FK on built-in double precision trees only."""
+    model = robot.robot if type(robot) is SelectedRobot else robot
+    if type(model) is not Robot or not robot.active_names:
+        return None
+    # In NumPy 1.x a float32 axis multiplied by a scalar can stay float32.
+    # Keep scalar FK for custom models and nonstandard coordinate types.
+    if any(
+        np.asarray(j.axis).dtype.kind not in "iu" and np.asarray(j.axis).dtype != float
+        for j in model._ordered
+        if j.kind != "fixed"
+    ):
+        return None
+    return _BatchFK(robot if links is None else robot._for_links(links), fixed_positions)
+
+
+class _BatchFK:
+    """Compute all joint motions in one batch, then follow the tree in FK order."""
+
+    def __init__(self, robot, fixed_positions):
+        self.width = len(robot.active_names)
+        self.columns = None
+        selected = None
+        if type(robot) is SelectedRobot:
+            selected = robot._columns
+            self.columns = np.fromiter(selected, dtype=int)
+            zeros = np.zeros(self.width)
+            self.fixed = np.column_stack(
+                [
+                    robot.robot._positions(robot._full_positions(zeros, fixed))
+                    for fixed in fixed_positions or [None]
+                ]
+            )
+            robot = robot.robot
+        elif fixed_positions:
+            raise ValueError("Per-frame uncalibrated states require a selected-joint model")
+        self.root = robot.root
+        moving = [j for j in robot._ordered if j.kind != "fixed"]
+        moving.sort(key=lambda j: j.kind == "prismatic")
+        self.rotations = sum(j.kind != "prismatic" for j in moving)
+        self.axes = np.array([j.axis for j in moving], dtype=float)
+        drivers = [robot._drivers[j.name] for j in moving]
+        # A mimic of a fixed joint has no source and a zero gain.
+        self.indices = np.array([0 if i is None else i for i, _, _ in drivers], dtype=int)
+        self.gains = np.array([g for _, g, _ in drivers])[:, None]
+        self.biases = np.array([b for _, _, b in drivers])[:, None]
+        slots = {j.name: i for i, j in enumerate(moving)}
+        self.steps = []
+        for joint in robot._ordered:
+            source, gain, _ = robot._drivers[joint.name]
+            column = source if selected is None else selected.get(source)
+            self.steps.append((joint, slots.get(joint.name), column, gain))
+
+    def __call__(self, q, *, with_jacobians=False):
+        if q.shape != (len(q), self.width) or not np.isfinite(q).all():
+            raise ValueError("Expected a finite joint vector for each pose")
+        count = len(q)
+        positions = q.T
+        if self.columns is not None:
+            positions = np.empty((len(self.fixed), count))
+            positions[:] = self.fixed
+            positions[self.columns] = q.T
+        poses = {self.root: np.broadcast_to(np.eye(4), (count, 4, 4))}
+        moving = len(self.indices)
+        if moving:
+            values = self.gains * positions[self.indices] + self.biases
+            delta = self.axes[:, None, :] * values[:, :, None]
+            motions = np.zeros((moving, count, 4, 4))
+            motions[:, :, 3, 3] = 1.0
+            n = self.rotations
+            if n:
+                rotations = so3_exp(delta[:n].reshape(-1, 3))
+                motions[:n, :, :3, :3] = rotations.reshape(n, count, 3, 3)
+            if n < moving:
+                motions[n:, :, :3, :3] = np.eye(3)
+                motions[n:, :, :3, 3] = delta[n:]
+        if with_jacobians:
+            # Match the per-frame memory order of Robot._forward. The BLAS
+            # results of multiplying these matrices feed the ICP stop tests.
+            root = (
+                np.zeros((count, 6, self.width))
+                if self.columns is None
+                else np.zeros((count, self.width, 6)).transpose(0, 2, 1)
+            )
+            screws = {self.root: root}
+        for joint, slot, column, gain in self.steps:
+            before = poses[joint.parent] @ joint.origin
+            poses[joint.child] = before if slot is None else before @ motions[slot]
+            if with_jacobians:
+                parent = screws[joint.parent]
+                if column is None or gain == 0.0:
+                    screws[joint.child] = parent
+                    continue
+                jac = parent.copy(order="K")
+                axis = before[:, :3, :3] @ joint.axis
+                if joint.kind == "prismatic":
+                    jac[:, :3, column] += axis if gain == 1.0 else gain * axis
+                else:
+                    screw = _rotation_screw(axis.T, before[:, :3, 3].T).T
+                    jac[:, :, column] += screw if gain == 1.0 else gain * screw
+                screws[joint.child] = jac
+        return (poses, screws) if with_jacobians else poses

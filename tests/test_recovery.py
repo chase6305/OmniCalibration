@@ -1,5 +1,6 @@
 import numpy as np
 
+from omnicalib import lower
 from omnicalib.geometry import inverse, se3_exp
 from omnicalib.head import calibrate_head
 from omnicalib.lower import calibrate_lower
@@ -67,6 +68,40 @@ def test_repeated_stance_cannot_identify_leg_offsets():
     result = calibrate_lower(robot, repeated, "left_foot", "right_foot")
     assert result.data_diagnostics.rank < 12
     assert not any(result.data_diagnostics.supported)
+
+
+def test_lower_batched_poses_keep_full_independent_callback_states(monkeypatch):
+    robot, q, truth, gravity = lower_problem(seed=90, encoder_noise_deg=0.001)
+    checked = []
+
+    def callback(corrected, transforms):
+        if not checked:
+            for row, state in zip(corrected, transforms, strict=True):
+                expected = robot.fk(row)
+                assert list(state) == list(expected)
+                for link in state:
+                    np.testing.assert_array_equal(state[link], expected[link])
+            transforms[0][robot.root][0, 3] = 7
+            assert transforms[1][robot.root][0, 3] == 0
+            checked.append(True)
+        return gravity(corrected, transforms)
+
+    options = dict(
+        gravity_residual=callback,
+        prior_indices=[3, 9],
+        prior_mean=truth[[3, 9]],
+        prior_sigma=[0.001, 0.001],
+        max_nfev=2,
+    )
+    fit = calibrate_lower(robot, q, "left_foot", "right_foot", **options)
+    assert checked
+    monkeypatch.setattr(lower, "_MAX_BATCH_TRANSFORMS", 1)
+    scalar = calibrate_lower(robot, q, "left_foot", "right_foot", **options)
+    np.testing.assert_array_equal(fit.offsets, scalar.offsets)
+    np.testing.assert_array_equal(fit.interfoot, scalar.interfoot)
+    assert fit.data_diagnostics == scalar.data_diagnostics
+    assert fit.posterior_diagnostics == scalar.posterior_diagnostics
+    assert (fit.cost, fit.success) == (scalar.cost, scalar.success)
 
 
 def test_pure_translation_cannot_identify_wrist_translation():

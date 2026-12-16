@@ -62,7 +62,12 @@ def test_nonfinite_points_fail_early():
 def test_estimator_ignores_deliberately_wrong_stored_truth(tmp_path, estimate_scale):
     trimesh = pytest.importorskip("trimesh")
     pytest.importorskip("rtree")
-    from omnicalib.assets import calibrate_dataset, load_asset_config, sample_urdf_surfaces
+    from omnicalib.assets import (
+        ModelCache,
+        calibrate_dataset,
+        load_asset_config,
+        sample_urdf_surfaces,
+    )
     from omnicalib.geometry import transform_points
 
     mesh = trimesh.creation.box(extents=[0.3, 0.1, 0.2])
@@ -96,9 +101,11 @@ def test_estimator_ignores_deliberately_wrong_stored_truth(tmp_path, estimate_sc
     dataset = CalibrationDataset(["joint_a"], frames, np.eye(4), "base", truth={"offsets": [100.0]})
     data_path = tmp_path / "input.npz"
     save_dataset(data_path, dataset)
+    cache = ModelCache()
     result = calibrate_dataset(
         path,
         data_path,
+        model_cache=cache,
         estimate_camera=False,
         estimate_depth_scale=estimate_scale,
         joint_sigma_limit_deg=0.1,
@@ -110,6 +117,17 @@ def test_estimator_ignores_deliberately_wrong_stored_truth(tmp_path, estimate_sc
         result["depth_scale"], 1 / 1.005 if estimate_scale else 1.0, atol=1e-6
     )
     assert "truth" not in result
+    # Reuse the model on a different observation set. Only the geometry is shared.
+    shifted = [
+        DepthFrame(f.q, transform_points(robot.fk(f.q - 0.015)["arm"], surfaces[0].points))
+        for f in frames
+    ]
+    other_path = tmp_path / "other.npz"
+    save_dataset(other_path, CalibrationDataset(["joint_a"], shifted, np.eye(4), "base"))
+    warm = calibrate_dataset(path, other_path, estimate_camera=False, model_cache=cache)
+    assert cache.hits == 1
+    assert warm == calibrate_dataset(path, other_path, estimate_camera=False)
+    np.testing.assert_allclose(warm["offsets_rad"], [-0.015], atol=1e-6)
     if estimate_scale:
         from scripts.select_frames import select_dataset
 

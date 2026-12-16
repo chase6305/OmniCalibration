@@ -49,6 +49,11 @@ counted. Wall-clock measurements are excluded from the comparison.
 
 One baseline run had not returned at the one-hour optimization budget. It was stopped without a convergence or accuracy claim; its paired refactor result, all prior completed records, and the original full plan remain intact.
 
+The [subsequent ICP regression](ICP_SEARCH.md#additional-historical-comparisons)
+completed that one baseline run in a separate directory using `3933a7d`.
+The solver reached its 35-iteration limit and rejected the fit. The original
+239 records and the results reported here remain unchanged.
+
 ## Exact comparison
 
 [`scripts/compare_benchmarks.py`](../scripts/compare_benchmarks.py) checks every

@@ -75,3 +75,44 @@ def test_diagonal_axial_and_shared_encoder_covariance_whiten_together():
     covariance = np.diag(objective._point_factors**2) + (j * 0.002) @ (j * 0.002).T
     w = objective._whiten(np.eye(30))
     np.testing.assert_allclose(w @ covariance @ w.T, np.eye(30), atol=1e-11)
+
+
+def test_whitening_keeps_observation_blocks_and_cached_arrays_independent():
+    from omnicalib.synthetic import upper_problem
+    from omnicalib.upper import _MatchGroup, _UpperObjective
+
+    robot, surfaces, frames, nominal, _, _ = upper_problem()
+    rng = np.random.default_rng(427)
+    matches = []
+    for i, sizes in enumerate(((3, 7), (), (1, 23, 17))):
+        groups = []
+        for surface, count in zip(surfaces, sizes, strict=False):
+            observed = rng.uniform(0.1, 1, (count, 3))
+            groups.append(
+                _MatchGroup(surface.link, surface.points[:count], surface.normals[:count], observed)
+            )
+        matches.append((frames[i], groups))
+    for noise, sigma in (("isotropic", 0.003), ("axial", 0.003), ("axial", None)):
+        obj = _UpperObjective(
+            robot, matches, nominal, 0.001, True, encoder_sigma_rad=sigma, point_noise_model=noise
+        )
+        x = rng.normal(0, 0.02, obj.layout.size)
+        obj.initialize_whitening(x)
+        residual, jacobian = obj.fun(x), obj.jac(x)
+        for values, output in ((obj._cached_residual, residual), (obj._cached_jacobian, jacobian)):
+            expected = values.copy()
+            if noise == "axial":
+                factors = obj._point_factors
+                expected /= factors[:, None] if expected.ndim == 2 else factors
+            if sigma:
+                expected = np.concatenate(
+                    [
+                        w.apply(block)
+                        for w, block in zip(
+                            obj._whiteners, np.split(expected, [10, 10]), strict=True
+                        )
+                    ]
+                )
+            np.testing.assert_array_equal(output, expected)
+            output.fill(np.nan)
+            np.testing.assert_array_equal(obj._whiten(values), expected)

@@ -2,7 +2,6 @@
 """Build and verify a local review bundle; external robot assets stay external."""
 
 import argparse
-import hashlib
 import json
 import tempfile
 import zipfile
@@ -10,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from omnicalib import __version__
+from omnicalib.reporting import file_sha256, stream_sha256
 
 
 def main():
@@ -31,11 +31,11 @@ def main():
             path.is_file()
             and path != args.output.resolve()
             and "__pycache__" not in path.parts
-            and path.suffix not in (".pyc", ".pyo")
+            and path.suffix not in (".pyc", ".pyo", ".so", ".pyd")
         ):
             files.add(path)
 
-    for name in ("README.md", ".gitignore", "pyproject.toml", "requirements-lock.txt"):
+    for name in ("README.md", ".gitignore", "pyproject.toml", "setup.py", "requirements-lock.txt"):
         add(root / name)
     for name in ("omnicalib", "configs", "scripts", "tests", "docs"):
         for path in (root / name).rglob("*"):
@@ -49,10 +49,7 @@ def main():
         if not path.is_file():
             raise ValueError(f"Missing artifact: {path}")
         add(path)
-    hashes = {
-        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(files)
-    }
+    hashes = {str(path.relative_to(root)): file_sha256(path) for path in sorted(files)}
     manifest = {
         "version": __version__,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
@@ -80,12 +77,13 @@ def main():
         with zipfile.ZipFile(temporary) as bundle:
             assert bundle.testzip() is None
             for name, digest in hashes.items():
-                assert hashlib.sha256(bundle.read("OmniCalibration/" + name)).hexdigest() == digest
+                with bundle.open("OmniCalibration/" + name) as member:
+                    assert stream_sha256(member) == digest
         temporary.replace(args.output)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    digest = hashlib.sha256(args.output.read_bytes()).hexdigest()
+    digest = file_sha256(args.output)
     args.output.with_suffix(".zip.sha256").write_text(f"{digest}  {args.output.name}\n")
     print(
         f"Verified {len(files)} files; {args.output.stat().st_size / 1024**2:.2f} MiB; {args.output}"

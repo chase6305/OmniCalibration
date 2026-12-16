@@ -32,6 +32,25 @@ def test_tiny_accepted_step_cannot_fake_convergence():
     assert all(row["tolerance_step_ratio"] > 100 for row in result.history)
 
 
+def test_numerical_inner_solve_still_refreshes_analytic_diagnostics():
+    robot, surfaces, frames = _problem()
+    result = calibrate_upper(
+        robot,
+        surfaces,
+        frames,
+        np.eye(4),
+        estimate_camera=False,
+        jacobian_mode="numeric",
+        uncertainty_step_fraction=0.05,
+        step_relaxation=0.5,
+        outer_iterations=30,
+    )
+    assert result.success and result.converged
+    assert result.diagnostics.rank == 1
+    assert np.isfinite(result.diagnostics.sigma).all()
+    np.testing.assert_allclose(result.offsets, [0.05], atol=1e-5)
+
+
 def test_relaxed_updates_recover_the_same_offset():
     robot, surfaces, frames = _problem()
     result = calibrate_upper(

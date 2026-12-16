@@ -6,16 +6,15 @@ export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 "$task_python" - <<'PY'
-import hashlib
 from pathlib import Path
 from omnicalib import __version__
-from omnicalib.reporting import write_json
-h = hashlib.sha256()
-for path in sorted(Path('omnicalib').glob('*.py')):
-    h.update(path.name.encode())
-    h.update(path.read_bytes())
-write_json('outputs/reproduce_manifest.json', {'version': __version__, 'source_sha256': h.hexdigest()})
-print(f'Numerical source: v{__version__} / {h.hexdigest()}')
+from omnicalib.proximity import triangle_backend
+from omnicalib.reporting import source_fingerprint, write_json
+fingerprint = source_fingerprint(Path('omnicalib'))
+write_json('outputs/reproduce_manifest.json', {
+    'version': __version__, 'source_sha256': fingerprint, 'triangle_backend': triangle_backend(),
+})
+print(f'Numerical source: v{__version__} / {fingerprint}')
 PY
 "$task_python" -m pytest -q
 "$task_python" -m omnicalib demo --output outputs/synthetic.json
@@ -58,11 +57,10 @@ gauge = json.loads((root / 'marvin_left_no_anchor.json').read_text())
 assert gauge['diagnostics']['rank'] == 12
 assert not gauge['proposal']['block_supported']
 print('Artifact checks passed: supported recovery, exact replay, retained gauge.')
-import hashlib
-h = hashlib.sha256()
-for path in sorted(Path('omnicalib').glob('*.py')):
-    h.update(path.name.encode())
-    h.update(path.read_bytes())
-assert h.hexdigest() == json.loads((root / 'reproduce_manifest.json').read_text())['source_sha256']
+from omnicalib.proximity import triangle_backend
+from omnicalib.reporting import source_fingerprint
+manifest = json.loads((root / 'reproduce_manifest.json').read_text())
+assert source_fingerprint(Path('omnicalib')) == manifest['source_sha256']
+assert triangle_backend() == manifest['triangle_backend']
 print('Numerical source unchanged throughout reproduction.')
 PY

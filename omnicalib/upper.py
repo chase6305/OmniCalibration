@@ -12,12 +12,24 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 
-from .geometry import inverse, se3_exp, se3_log, transform_points, validate_transform
+from .geometry import (
+    _inverse_batch,
+    _se3_log_batch,
+    inverse,
+    se3_exp,
+    se3_pose_derivatives,
+    transform_points,
+    validate_transform,
+)
+from .kinematics import _batch_fk
 from .observability import Diagnostics, analyze, jacobian
 from .parameters import UpperParameters
+from .proximity import CandidateCache, TriangleIndex, box_distances
 from .residuals import residual_profile
 
 DEFAULT_ROTATION_SIGMA = np.deg2rad(0.1)
+_CANDIDATE_CACHE_BYTES = 8 * 1024**2
+_KINEMATICS_CACHE_BYTES = 8 * 1024**2
 
 
 def _sqrt_robust_weights(residual, loss, scale):
@@ -99,6 +111,42 @@ def _frame_fk(robot, frame, offsets, with_jacobian=False):
     return function(frame.q + offsets)
 
 
+class _FrameKinematics:
+    """Share one set of link poses and screws across consecutive ICP phases."""
+
+    def __init__(self, robot, frames, *, eager_jacobian=True):
+        self.robot, self.frames = robot, frames
+        self.eager_jacobian = eager_jacobian
+        self.batch = None
+        self.offsets = self.screws = None
+        # Fall back to streaming when retaining every frame would be costly.
+        width = len(robot.active_names)
+        records = len(frames) * (len(getattr(robot, "joints", ())) + 1)
+        matrix_bytes = records * (16 + 6 * width) * np.dtype(float).itemsize
+        if len(frames) >= 2 and matrix_bytes <= _KINEMATICS_CACHE_BYTES:
+            fixed = [frame.fixed_positions for frame in frames]
+            self.batch = _batch_fk(robot, fixed_positions=fixed if any(fixed) else None)
+        if self.batch is not None:
+            self.q = np.stack([frame.q for frame in frames])
+
+    def __call__(self, offsets, with_jacobian=False):
+        if self.batch is None:
+            return (_frame_fk(self.robot, f, offsets, with_jacobian) for f in self.frames)
+        changed = self.offsets is None or not np.array_equal(self.offsets, offsets)
+        if changed or (with_jacobian and self.screws is None):
+            # Analytic ICP reuses screws from the matching step. Numerical
+            # perturbations only need poses until whitening or diagnostics.
+            if with_jacobian or self.eager_jacobian:
+                transforms, screws = self.batch(self.q + offsets, with_jacobians=True)
+                self.screws = [{k: s[i] for k, s in screws.items()} for i in range(len(self.q))]
+            else:
+                transforms = self.batch(self.q + offsets)
+                self.screws = None
+            self.poses = [{k: t[i] for k, t in transforms.items()} for i in range(len(self.q))]
+            self.offsets = offsets.copy()
+        return zip(self.poses, self.screws, strict=True) if with_jacobian else self.poses
+
+
 @dataclass
 class UpperResult:
     """Raw candidate and evidence for a later all-or-nothing proposal.
@@ -136,10 +184,52 @@ class UpperResult:
 
 @dataclass
 class _MatchGroup:
+    """A fixed association, with source rows when produced by frame matching."""
+
     link: str
     local_points: np.ndarray
     local_normals: np.ndarray
     observed: np.ndarray
+    rows: np.ndarray | None = None
+
+
+def _sum_xyz(values):
+    """Sum the last three coordinates in their original order."""
+    return values[..., 0] + values[..., 1] + values[..., 2]
+
+
+def _cross_rows(a, b):
+    """Cross products for equal length (n, 3) arrays."""
+    x, y, z = a.T
+    u, v, w = b.T
+    result = np.empty_like(a)
+    result[:, 0] = y * w - z * v
+    result[:, 1] = z * u - x * w
+    result[:, 2] = x * v - y * u
+    return result
+
+
+def _camera_batches(groups):
+    """Share camera work across adjacent links while preserving the original row order.
+
+    Keep singletons separate since BLAS can round matrix-vector and matrix-matrix
+    products differently. Stop combining groups at 4096 rows to limit the six
+    camera perturbations' workspace. A single large group stays intact.
+    """
+    batches, block = [], []
+    count = 0
+    for group in groups:
+        size = len(group.observed)
+        if block and (count == 1 or size == 1 or count + size > 4096):
+            batches.append(block)
+            block, count = [], 0
+        block.append((group, slice(count, count + size)))
+        count += size
+    if block:
+        batches.append(block)
+    for block in batches:
+        points = [group.observed for group, _ in block]
+        yield points[0] if len(points) == 1 else np.concatenate(points), block
 
 
 class _UpperObjective:
@@ -162,14 +252,22 @@ class _UpperObjective:
         point_noise_model="isotropic",
         axial_floor_fraction=0.25,
         axial_range_power=0.0,
+        kinematics=None,
     ):
-        self.robot, self.matches, self.nominal = robot, matches, nominal
+        self.matches, self.nominal = matches, nominal
         self.sigma, self.estimate_camera = sigma, estimate_camera
         self.n = len(robot.active_names)
         self.layout = UpperParameters(self.n, estimate_camera, estimate_depth_scale)
         self._cached_x = None
         self._whiteners = None
+        self._kinematics = kinematics or _FrameKinematics(robot, [f for f, _ in matches])
         self._frame_counts = [sum(len(g.observed) for g in groups) for _, groups in matches]
+        self._blocks = [list(_camera_batches(groups)) for _, groups in matches]
+        self._independent = (
+            robot.calibration_independent_links()
+            if hasattr(robot, "calibration_independent_links")
+            else set()
+        )
         self.encoder_sigma_rad = encoder_sigma_rad
         self.point_noise_model = point_noise_model
         self.axial_floor_fraction = axial_floor_fraction
@@ -183,8 +281,8 @@ class _UpperObjective:
 
             camera = self.nominal @ se3_exp(self.layout.camera_correction(x))
             factors = []
-            for frame, groups in self.matches:
-                transforms = _frame_fk(self.robot, frame, x[: self.n])
+            poses = self._kinematics(x[: self.n])
+            for (_, groups), transforms in zip(self.matches, poses, strict=True):
                 for group in groups:
                     normals = group.local_normals @ transforms[group.link][:3, :3].T
                     factors.append(
@@ -216,66 +314,97 @@ class _UpperObjective:
             offset += count
 
     def _whiten(self, values):
-        if self._point_factors is not None:
+        # Maintain a single independent output, even when both noise models
+        # apply. Each frame occupies its own contiguous interval.
+        if self._point_factors is None:
+            result = values.copy()
+        else:
             divisor = self._point_factors if values.ndim == 1 else self._point_factors[:, None]
-            values = values / divisor
-        if self._whiteners is None:
-            return values.copy()
-        rows, offset = [], 0
-        for count, whitener in zip(self._frame_counts, self._whiteners, strict=True):
-            rows.append(whitener.apply(values[offset : offset + count]))
-            offset += count
-        return np.concatenate(rows)
+            result = values / divisor
+        if self._whiteners is not None:
+            offset = 0
+            for count, whitener in zip(self._frame_counts, self._whiteners, strict=True):
+                rows = slice(offset, offset + count)
+                result[rows] = whitener.apply(result[rows])
+                offset += count
+        return result
 
-    def _evaluate(self, x):
+    def _evaluate(self, x, *, with_jacobian=True):
         if self._cached_x is not None and np.array_equal(x, self._cached_x):
-            return
+            if not with_jacobian or self._cached_jacobian is not None:
+                return
         correction = self.layout.camera_correction(x)
         depth_scale = self.layout.depth_scale(x)
         camera = self.nominal @ se3_exp(correction)
-        camera_derivatives = []
-        if self.estimate_camera:
-            for i in range(6):
-                step = np.cbrt(np.finfo(float).eps) * max(1.0, abs(correction[i]))
-                delta = np.zeros(6)
-                delta[i] = step
-                derivative = (
-                    self.nominal
-                    @ (se3_exp(correction + delta) - se3_exp(correction - delta))
-                    / (2 * step)
-                )
-                camera_derivatives.append(derivative[:3])
-        errors, jacobians = [], []
-        for frame, groups in self.matches:
-            transforms, screws = _frame_fk(self.robot, frame, x[: self.n], with_jacobian=True)
-            for group in groups:
-                t = transforms[group.link]
-                model = transform_points(t, group.local_points)
-                normals = group.local_normals @ t[:3, :3].T
-                corrected_observed = group.observed * depth_scale
+        if with_jacobian and self.estimate_camera:
+            camera_derivatives = se3_pose_derivatives(self.nominal, correction)
+            rotation_derivatives = camera_derivatives[3:, :, :3].transpose(0, 2, 1)
+            translation_derivatives = camera_derivatives[:, None, :, 3]
+        total = sum(self._frame_counts)
+        errors = np.empty(total)
+        jacobian = np.empty((total, self.layout.size)) if with_jacobian else None
+        start = 0
+        states = self._kinematics(x[: self.n], with_jacobian=with_jacobian)
+        for batches, state in zip(self._blocks, states, strict=True):
+            if with_jacobian:
+                transforms, screws = state
+            else:
+                transforms = state
+            for points, groups in batches:
+                rows = slice(start, start + len(points))
+                start = rows.stop
+                corrected_observed = points * depth_scale
                 observed = transform_points(camera, corrected_observed)
-                errors.append(np.sum(normals * (observed - model), axis=1) / self.sigma)
-                s = screws[group.link]
-                joint_jac = -normals @ s[:3] + np.cross(normals, observed) @ s[3:]
+                model = np.empty_like(observed)
+                normals = np.empty_like(observed)
+                for group, local in groups:
+                    t = transforms[group.link]
+                    rotation = t[:3, :3].T
+                    np.matmul(group.local_points, rotation, out=model[local])
+                    model[local] += t[:3, 3]
+                    np.matmul(group.local_normals, rotation, out=normals[local])
+
+                errors[rows] = _sum_xyz(normals * (observed - model))
+                if not with_jacobian:
+                    continue
+                cross = None
+                block = jacobian[rows, : self.n]
+                for group, local in groups:
+                    if group.link in self._independent:
+                        block[local].fill(0.0)
+                        continue
+                    if cross is None:
+                        cross = _cross_rows(normals, observed)
+                    s = screws[group.link]
+                    block[local] = -normals[local] @ s[:3] + cross[local] @ s[3:]
                 if self.estimate_camera:
-                    camera_jac = np.column_stack(
-                        [
-                            np.sum(normals * (corrected_observed @ d[:, :3].T + d[:, 3]), axis=1)
-                            for d in camera_derivatives
-                        ]
-                    )
-                    joint_jac = np.column_stack((joint_jac, camera_jac))
+                    # Translation perturbations shift every point equally.
+                    # Only the three rotations need point-matrix products.
+                    displacement = np.empty((6, len(points), 3))
+                    displacement[:3] = translation_derivatives[:3]
+                    np.matmul(corrected_observed, rotation_derivatives, out=displacement[3:])
+                    displacement[3:] += translation_derivatives[3:]
+                    displacement *= normals
+                    jacobian[rows, self.layout.camera_slice] = _sum_xyz(displacement).T
                 if self.layout.scale:
-                    scale_jac = np.sum(normals * (observed - camera[:3, 3]), axis=1)
-                    joint_jac = np.column_stack((joint_jac, scale_jac))
-                jacobians.append(joint_jac / self.sigma)
+                    jacobian[rows, self.layout.scale_index] = _sum_xyz(
+                        normals * (observed - camera[:3, 3])
+                    )
+        errors /= self.sigma
+        if with_jacobian:
+            jacobian /= self.sigma
         self._cached_x = np.asarray(x).copy()
-        self._cached_residual = np.concatenate(errors)
-        self._cached_jacobian = np.concatenate(jacobians)
+        self._cached_residual = errors
+        self._cached_jacobian = jacobian
 
     def fun(self, x):
         self._evaluate(x)
         # least_squares scales robust-loss Jacobians in place: never expose cache.
+        return self._whiten(self._cached_residual)
+
+    def residual_only(self, x):
+        """Skip analytic derivatives for finite differences and damped step reports."""
+        self._evaluate(x, with_jacobian=False)
         return self._whiten(self._cached_residual)
 
     def jac(self, x):
@@ -283,8 +412,109 @@ class _UpperObjective:
         return self._whiten(self._cached_jacobian)
 
     def raw_residual(self, x):
-        self._evaluate(x)
+        self._evaluate(x, with_jacobian=False)
         return self._cached_residual.copy()
+
+
+def _match_triangles(
+    surfaces,
+    transforms,
+    observed,
+    distance,
+    surface_distance_normals,
+    previous,
+    anchor_links,
+    cache,
+):
+    """Use the last projected points only to bound a fresh nearest-surface search."""
+    count = len(observed)
+    best_distance = np.full(count, distance, dtype=float)
+    limits = best_distance.copy()
+    for group in previous:
+        if group.rows is None:
+            continue
+        # The old point is still on this link after the robot moves. Its
+        # current distance bounds the nearest point across *all* links.
+        moved = transform_points(transforms[group.link], group.local_points)
+        separation = np.linalg.norm(observed[group.rows] - moved, axis=1)
+        limits[group.rows] = np.fmin(distance, separation + 1e-10)
+
+    best_surface = np.full(count, -1, dtype=int)
+    best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
+    directions = np.zeros_like(best_points) if surface_distance_normals else None
+
+    if anchor_links is not None:
+        # During camera initialization only anchors contribute residuals.
+        # Still let moving links compete for every potential anchor point.
+        eligible = np.zeros(count, dtype=bool)
+        for surface in surfaces:
+            if surface.link in anchor_links:
+                local = transform_points(inverse(transforms[surface.link]), observed)
+                eligible |= box_distances(surface.mesh.bounds, local) < distance
+        best_distance[~eligible] = 0.0
+
+    def search(radii, candidate_cache=None, subset=None):
+        points, best = observed, best_distance
+        if subset is not None:
+            points, best = observed[subset], best_distance[subset]
+            if len(points) == 1 and count > 1:
+                # A singleton would switch BLAS from a matrix product to a
+                # vector product and can change the final projection by an ulp.
+                points = points.repeat(2, axis=0)
+        for i, surface in enumerate(surfaces):
+            if surface._triangle_index is None:
+                surface._triangle_index = TriangleIndex(surface.mesh)
+            index = surface._triangle_index
+            local = transform_points(inverse(transforms[surface.link]), points)[: len(best)]
+            hits = index.improvements(local, best, radii, cache=candidate_cache)
+            if hits is None:
+                continue
+            rows, closest, distances, triangle = hits
+            best[rows] = distances
+            original = rows if subset is None else subset[rows]
+            best_surface[original] = i
+            best_points[original] = closest
+            best_normals[original] = index.normals[triangle]
+            if directions is not None:
+                directions[original] = local[rows] - closest
+        if subset is not None:
+            best_distance[subset] = best
+
+    if anchor_links is None:
+        search(limits, cache)
+    else:
+        search(limits[eligible], subset=np.flatnonzero(eligible))
+    # A numerically optimistic bound must never drop an observation. Unmatched
+    # rows searched at the original gate already have a definitive result.
+    retry = np.flatnonzero(best_distance > limits)
+    if len(retry):
+        search(np.full(len(retry), distance), subset=retry)
+    # Normalize the final winner once, after any competition and retries.
+    # Its link-local Euclidean distance was already computed by the query.
+    if directions is not None:
+        valid = (best_surface >= 0) & (best_distance > 1e-10)
+        sign = np.where(_sum_xyz(best_normals * directions) < 0, -1.0, 1.0)
+        best_normals[valid] = directions[valid] / best_distance[valid, None] * sign[valid, None]
+    return best_distance, best_surface, best_points, best_normals
+
+
+def _trim_limit(distances, fraction):
+    """Linear quantile for one nonempty group of finite match distances."""
+    q = 1 - fraction
+    if not isinstance(q, float):
+        return np.quantile(distances, q)
+    rank = (len(distances) - 1) * q
+    lower = int(rank)
+    weight = rank - lower
+    if not weight:
+        return np.partition(distances, lower)[lower]
+    ordered = np.partition(distances, (lower, lower + 1))
+    a, b = ordered[lower], ordered[lower + 1]
+    # Interpolate from the closer endpoint as in np.quantile. Rounding to b
+    # can keep an additional group of tied observations at the threshold.
+    if weight < 0.5:
+        return a + (b - a) * weight
+    return b - (b - a) * (1 - weight)
 
 
 def _match_frame(
@@ -299,15 +529,21 @@ def _match_frame(
     surface_distance_normals=True,
     trim_scope="link",
     depth_scale=1.0,
+    *,
+    previous=(),
+    anchor_links=None,
+    cache=None,
+    transforms=None,
 ):
     """Match in link-local coordinates so full meshes stay static and indexed."""
-    transforms = _frame_fk(robot, frame, offsets)
+    if transforms is None:
+        transforms = _frame_fk(robot, frame, offsets)
     observed = transform_points(camera, frame.points_camera * depth_scale)
-    count = len(observed)
-    best_distance = np.full(count, distance)
-    best_surface = np.full(count, -1, dtype=int)
-    best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
     if matching == "sampled":
+        count = len(observed)
+        best_distance = np.full(count, distance)
+        best_surface = np.full(count, -1, dtype=int)
+        best_points, best_normals = np.zeros((count, 3)), np.zeros((count, 3))
         model = np.concatenate([transform_points(transforms[s.link], s.points) for s in surfaces])
         distances, indices = cKDTree(model).query(observed)
         starts = np.r_[0, np.cumsum([len(s.points) for s in surfaces])]
@@ -321,53 +557,34 @@ def _match_frame(
             best_points[rows] = surface.points[local_indices]
             best_normals[rows] = surface.normals[local_indices]
     else:
-        from .proximity import TriangleIndex
-
-        for i, surface in enumerate(surfaces):
-            if surface._triangle_index is None:
-                surface._triangle_index = TriangleIndex(surface.mesh)
-            local = transform_points(inverse(transforms[surface.link]), observed)
-            bounds = surface.mesh.bounds
-            # Conservative distance to an AABB: skip points whose exact closest
-            # triangle cannot improve the current best. No approximate k-NN.
-            box_delta = np.maximum(np.maximum(bounds[0] - local, local - bounds[1]), 0.0)
-            candidate = np.flatnonzero(np.linalg.norm(box_delta, axis=1) < best_distance)
-            if len(candidate) == 0:
-                continue
-            closest, distances, triangle = surface._triangle_index.query(
-                local[candidate], best_distance[candidate]
-            )
-            better = distances < best_distance[candidate]
-            rows = candidate[better]
-            best_surface[rows], best_distance[rows] = i, distances[better]
-            best_points[rows] = closest[better]
-            normals = surface.mesh.face_normals[triangle[better]].copy()
-            if surface_distance_normals and len(rows):
-                delta = local[rows] - closest[better]
-                lengths = np.linalg.norm(delta, axis=1)
-                valid = lengths > 1e-10
-                sign = np.where(np.sum(normals * delta, axis=1) < 0, -1.0, 1.0)
-                normals[valid] = delta[valid] / lengths[valid, None] * sign[valid, None]
-            best_normals[rows] = normals
+        best_distance, best_surface, best_points, best_normals = _match_triangles(
+            surfaces,
+            transforms,
+            observed,
+            distance,
+            surface_distance_normals,
+            previous,
+            anchor_links,
+            cache,
+        )
     retained = best_surface >= 0
-    if trim_fraction and retained.any():
-        if trim_scope == "frame":
-            retained &= best_distance <= np.quantile(best_distance[retained], 1 - trim_fraction)
-        else:
-            # A global quantile can erase a small but informative wrist/hand.
-            # Preserve each represented link; do not hard-trim tiny groups.
-            for i in range(len(surfaces)):
-                rows = np.flatnonzero(retained & (best_surface == i))
-                if len(rows) >= 10:
-                    threshold = np.quantile(best_distance[rows], 1 - trim_fraction)
-                    retained[rows] &= best_distance[rows] <= threshold
+    if trim_fraction and trim_scope == "frame" and retained.any():
+        retained &= best_distance <= _trim_limit(best_distance[retained], trim_fraction)
     groups = []
     for i, surface in enumerate(surfaces):
         rows = np.flatnonzero(retained & (best_surface == i))
+        # Preserve each represented link and do not hard-trim tiny groups.
+        if trim_fraction and trim_scope == "link" and len(rows) >= 10:
+            distances = best_distance[rows]
+            rows = rows[distances <= _trim_limit(distances, trim_fraction)]
         if len(rows):
             groups.append(
                 _MatchGroup(
-                    surface.link, best_points[rows], best_normals[rows], frame.points_camera[rows]
+                    surface.link,
+                    best_points[rows],
+                    best_normals[rows],
+                    frame.points_camera[rows],
+                    rows,
                 )
             )
     return groups
@@ -510,7 +727,7 @@ def _retry_camera_fit(
 def _initialize_camera(
     robot,
     surfaces,
-    frames,
+    match_frames,
     chest_nominal,
     x,
     layout,
@@ -518,9 +735,6 @@ def _initialize_camera(
     *,
     sigma,
     correspondence_distance,
-    matching,
-    surface_distance_normals,
-    trim_scope,
     robust_scale,
     estimate_depth_scale,
     axial_floor_fraction,
@@ -535,29 +749,17 @@ def _initialize_camera(
     initialization = {"used": False, "reason": "disabled or no independent geometry"}
     independent = robot.calibration_independent_links()
     if any(surface.link in independent for surface in surfaces):
+        anchor_robot = robot._for_links(independent) if hasattr(robot, "_for_links") else robot
         for camera_iteration in range(4):
-            camera = chest_nominal @ se3_exp(layout.camera_correction(x))
-            anchor_matches = []
-            for frame in frames:
-                groups = _match_frame(
-                    robot,
-                    surfaces,
-                    frame,
-                    np.zeros(n),
-                    camera,
-                    correspondence_distance,
-                    matching,
-                    0.0,
-                    surface_distance_normals,
-                    trim_scope,
-                    layout.depth_scale(x),
-                )
-                anchor_matches.append((frame, [g for g in groups if g.link in independent]))
+            anchor_matches = [
+                (frame, [group for group in groups if group.link in independent])
+                for frame, groups in match_frames(x, correspondence_distance, 0.0, independent)
+            ]
             count = sum(len(g.observed) for _, groups in anchor_matches for g in groups)
             if count < 6:
                 break
             anchor = _UpperObjective(
-                robot,
+                anchor_robot,
                 anchor_matches,
                 chest_nominal,
                 sigma=sigma,
@@ -658,7 +860,7 @@ def calibrate_upper(
 ) -> UpperResult:
     """Fit joint zeros and a right-composed camera correction, paper (4)-(5).
 
-    Choose sampled points or exact mesh-triangle projections (requires rtree).
+    Choose sampled points or exact triangles via the native hierarchy or R-tree.
     The caller must mask depth to the robot before calling. Full triangle
     matching is independent of the points used to generate observations.
 
@@ -717,6 +919,8 @@ def calibrate_upper(
         raise ValueError("Invalid ICP noise/distance/iteration parameters")
     if not frames or not surfaces:
         raise ValueError("Frames and surfaces must be nonempty")
+    if hasattr(robot, "_for_links"):
+        robot = robot._for_links(surface.link for surface in surfaces)
     if matching not in ("sampled", "triangle") or not 0 <= trim_fraction < 1:
         raise ValueError("Choose sampled/triangle matching and 0 <= trim_fraction < 1")
     if trim_scope not in ("link", "frame"):
@@ -767,21 +971,54 @@ def calibrate_upper(
     def correction(parameters):
         return layout.camera_correction(parameters)
 
+    # Keep only the latest groups for each frame in this solve. Camera
+    # retries and local continuations start with their own search state.
+    previous = [() for _ in frames]
+    kinematics = _FrameKinematics(robot, frames, eager_jacobian=jacobian_mode == "analytic")
+    caches = [
+        CandidateCache(_CANDIDATE_CACHE_BYTES // len(frames)) if matching == "triangle" else None
+        for _ in frames
+    ]
+
+    def match_frames(parameters, distance, active_trim, anchor_links=None):
+        camera = chest_nominal @ se3_exp(correction(parameters))
+        matches = []
+        poses = kinematics(parameters[:n])
+        for i, (frame, transforms) in enumerate(zip(frames, poses, strict=True)):
+            groups = _match_frame(
+                robot,
+                surfaces,
+                frame,
+                parameters[:n],
+                camera,
+                distance,
+                matching,
+                active_trim,
+                surface_distance_normals,
+                trim_scope,
+                layout.depth_scale(parameters),
+                previous=previous[i],
+                anchor_links=anchor_links,
+                cache=caches[i] if anchor_links is None and previous[i] else None,
+                transforms=transforms,
+            )
+            if matching == "triangle":
+                previous[i] = groups
+            matches.append((frame, groups))
+        return matches
+
     initialization = {"used": False, "reason": "disabled or no independent geometry"}
     if initialize_camera and estimate_camera and initial is None:
         initialization = _initialize_camera(
             robot,
             surfaces,
-            frames,
+            match_frames,
             chest_nominal,
             x,
             layout,
             bounds,
             sigma=sigma,
             correspondence_distance=schedule[0],
-            matching=matching,
-            surface_distance_normals=surface_distance_normals,
-            trim_scope=trim_scope,
             robust_scale=robust_scale,
             estimate_depth_scale=estimate_depth_scale,
             axial_floor_fraction=axial_floor_fraction,
@@ -789,29 +1026,8 @@ def calibrate_upper(
         )
 
     def correspondences(parameters, iteration, schedule_level):
-        camera = chest_nominal @ se3_exp(correction(parameters))
-        matches = []
-        distance = schedule[schedule_level]
         active_trim = trim_fraction if iteration >= trim_start_iteration else 0.0
-        for frame in frames:
-            matches.append(
-                (
-                    frame,
-                    _match_frame(
-                        robot,
-                        surfaces,
-                        frame,
-                        parameters[:n],
-                        camera,
-                        distance,
-                        matching,
-                        active_trim,
-                        surface_distance_normals,
-                        trim_scope,
-                        layout.depth_scale(parameters),
-                    ),
-                )
-            )
+        matches = match_frames(parameters, schedule[schedule_level], active_trim)
         if sum(len(g.observed) for _, groups in matches for g in groups) < len(x):
             raise ValueError("Insufficient ICP correspondences; check initial pose and masks")
         return matches
@@ -832,6 +1048,7 @@ def calibrate_upper(
             robot,
             matches,
             chest_nominal,
+            kinematics=kinematics,
             sigma=sigma,
             estimate_camera=estimate_camera,
             encoder_sigma_rad=encoder_sigma_rad,
@@ -843,9 +1060,10 @@ def calibrate_upper(
             axial_range_power=axial_range_power,
         )
         objective.initialize_whitening(x)
-        initial_residual = objective.fun(x)
+        residual = objective.fun if jacobian_mode == "analytic" else objective.residual_only
+        initial_residual = residual(x)
         fit = least_squares(
-            objective.fun,
+            residual,
             x,
             jac=objective.jac if jacobian_mode == "analytic" else "3-point",
             loss=loss,
@@ -872,7 +1090,7 @@ def calibrate_upper(
         scaled_step = float(np.max(np.abs(fit.x - x) / effective_tolerance))
         damping = step_relaxation if scaled_step <= relaxation_step_ratio else 1.0
         x = fit.x if damping == 1.0 else x + damping * (fit.x - x)
-        fitted_residual = objective.fun(x)
+        fitted_residual = objective.residual_only(x)
         history.append(
             {
                 "iteration": iteration + 1,
@@ -910,10 +1128,12 @@ def calibrate_upper(
             break
     # Diagnostics describe the last, refreshed, fixed correspondence set.
     matches = correspondences(x, iteration, schedule_level)
+    caches.clear()
     objective = _UpperObjective(
         robot,
         matches,
         chest_nominal,
+        kinematics=kinematics,
         sigma=sigma,
         estimate_camera=estimate_camera,
         encoder_sigma_rad=encoder_sigma_rad,
@@ -1019,12 +1239,14 @@ def calibrate_wrist(
 
     def residual(x):
         transform = nominal @ se3_exp(x)
-        return np.concatenate(
-            [
-                se3_log(inverse(ai @ transform) @ transform @ bi) / sigma
-                for ai, bi in zip(a, b, strict=True)
-            ]
-        )
+        errors = np.empty((len(a), 6))
+        # A trajectory may supply all motion pairs. Bound temporary pose
+        # stacks while preserving the AX=XB residual and its row order.
+        for start in range(0, len(a), 4096):
+            rows = slice(start, start + 4096)
+            delta = _inverse_batch(a[rows] @ transform) @ transform @ b[rows]
+            errors[rows] = _se3_log_batch(delta) / sigma
+        return errors.ravel()
 
     fit = least_squares(residual, np.zeros(6), jac="3-point")
     return nominal @ se3_exp(fit.x), analyze(jacobian(residual, fit.x)), bool(fit.success)

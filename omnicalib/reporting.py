@@ -1,5 +1,6 @@
 """Strict, atomic JSON artifacts and environment metadata."""
 
+import hashlib
 import importlib.metadata
 import json
 import platform
@@ -7,6 +8,29 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+
+
+def stream_sha256(stream):
+    """Hash a binary input incrementally, including members of large archives."""
+    digest = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def file_sha256(path):
+    """Avoid a second in-memory copy of the entire mesh or observation file."""
+    with Path(path).open("rb") as stream:
+        return stream_sha256(stream)
+
+
+def source_fingerprint(directory):
+    """Hash all numerical sources, preserving digests of Python-only snapshots."""
+    digest = hashlib.sha256()
+    for path in sorted([*directory.glob("*.py"), *directory.glob("*.cpp")]):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def json_safe(value):

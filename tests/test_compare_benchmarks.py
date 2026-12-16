@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import compare_benchmarks
 from scripts.compare_benchmarks import compare_batches, differences
 
 
@@ -22,6 +23,27 @@ from scripts.compare_benchmarks import compare_batches, differences
 )
 def test_comparison_does_not_hide_numbers_status_or_schema_changes(before, after):
     assert list(differences(before, after))
+
+
+def test_equal_histories_skip_path_construction_but_keep_typed_changes_in_order():
+    sample = {"step": 1, "success": True, "covariance": [[1.0, 0.0], [0.0, 1.0]]}
+    reordered = dict(reversed(list(sample.items())))
+    left = {"result": {"history": [sample, sample], "elapsed_s": 1.0}}
+    right = {"result": {"history": [reordered, reordered], "elapsed_s": 2.0}}
+    assert not list(differences(left, right))
+    right["result"]["history"][1] = {
+        "step": 1.0, "success": 1, "covariance": [[1, 0.0], [0.0, 1.0]]
+    }
+    assert list(differences(left, right)) == [
+        ("result", "history", 1, "covariance", 0, 0),
+        ("result", "history", 1, "step"),
+        ("result", "history", 1, "success"),
+    ]
+
+
+def test_strict_reader_names_first_repeated_key_in_nested_object():
+    with pytest.raises(ValueError, match="Duplicate JSON key: b"):
+        compare_benchmarks.loads_strict('{"result":{"a":0,"b":0,"b":1,"a":1}}')
 
 
 def _batch(directory, source):
@@ -42,6 +64,22 @@ def _batch(directory, source):
     (directory / "manifest.json").write_text(json.dumps(manifest))
     (directory / "runs/left.json").write_text(json.dumps(row))
     return row
+
+
+@pytest.mark.parametrize("key", ["plan", "seeds", "environment"])
+def test_manifest_comparison_keeps_numeric_types_distinct(tmp_path, key):
+    before, after = tmp_path / "before", tmp_path / "after"
+    for root, value in [(before, 7), (after, 7.0)]:
+        _batch(root, root.name)
+        path = root / "manifest.json"
+        manifest = json.loads(path.read_text())
+        if key == "seeds":
+            manifest[key] = [value]
+        else:
+            manifest[key]["nested"] = [{"value": value}]
+        path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=f"Comparison {key} differs"):
+        compare_batches(before, after)
 
 
 def test_only_source_hash_and_known_timing_fields_can_differ(tmp_path):
@@ -115,6 +153,46 @@ def test_identical_exceptions_do_not_count_as_passing_numerical_regression(tmp_p
     assert report["exact_data_match"]
     assert report["exception_records"] == 1
     assert not report["passed"]
+
+
+def _multi_seed_batch(directory, seeds, *, change=False):
+    row = _batch(directory, directory.name)
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "seeds": sorted(seeds)}))
+    (directory / "runs/left.json").unlink()
+    for i, seed in enumerate(seeds):
+        row["seed"] = seed
+        row["result"]["offsets"] = [seed + int(change)]
+        (directory / "runs" / f"run_{i:02d}.json").write_text(json.dumps(row))
+
+
+def test_comparison_reports_first_twenty_differences_in_case_seed_order(tmp_path):
+    left, right = tmp_path / "before", tmp_path / "after"
+    _multi_seed_batch(left, list(range(25)))
+    _multi_seed_batch(right, list(reversed(range(25))), change=True)
+    report = compare_batches(left, right)
+    assert report["compared_runs"] == report["difference_count"] == 25
+    assert report["first_differences"] == [
+        {"case": "left", "seed": seed, "path": ["result", "offsets", 0]} for seed in range(20)
+    ]
+
+
+@pytest.mark.parametrize("field", ["source_sha256", "seed"])
+def test_out_of_order_record_is_revalidated_when_read_again(tmp_path, monkeypatch, field):
+    left, right = tmp_path / "before", tmp_path / "after"
+    _multi_seed_batch(left, [1, 2])
+    _multi_seed_batch(right, [2, 1])
+    read = compare_benchmarks._read_json
+
+    def replace_pending_file(path):
+        if path == right / "runs/run_01.json":
+            pending = right / "runs/run_00.json"
+            pending.write_text(json.dumps({**read(pending), field: 3}))
+        return read(path)
+
+    monkeypatch.setattr(compare_benchmarks, "_read_json", replace_pending_file)
+    with pytest.raises(ValueError, match="Mixed source|Changed case/seed"):
+        compare_batches(left, right)
 
 
 @pytest.mark.parametrize("malformed,expected_status", [(False, 1), (True, 2)])
